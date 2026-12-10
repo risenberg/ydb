@@ -15,6 +15,7 @@ PEERDIR(
     ydb/core/tablet_flat
     ydb/core/formats/arrow
     ydb/core/tx/columnshard/engines/writer/buffer
+    ydb/core/tx/columnshard/data_sharing/protos
 
 
     ydb/library/actors/core

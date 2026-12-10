@@ -263,6 +263,14 @@ public:
     }
 };
 
+struct TPackedBloomGroupWrite {
+    ui32 IndexId;
+    TUnifiedBlobId BlobId;
+    std::vector<ui32> MemberIndexes;
+    TInternalPathId PathId;
+    std::vector<ui64> PortionIds;
+};
+
 class TColumnEngineChanges: public TMoveOnly {
 private:
     std::shared_ptr<NDataLocks::TManager::TGuard> LockGuard;
@@ -270,6 +278,10 @@ private:
     const TString TaskIdentifier = TGUID::CreateTimebased().AsGuidString();
     std::shared_ptr<const TAtomicCounter> ActivityFlag;
     NCounters::TStateSignalsOperator<NChanges::EStage>::TGuard StateGuard;
+    std::vector<ui32> PackedBloomIndexIds;
+    ui32 PackedBloomGroupPortionsCount = 0;
+    TString PackedBloomStorageId;
+    std::vector<TPackedBloomGroupWrite> PackedBloomGroups;
 
 protected:
     std::optional<TDataAccessorsResult> FetchedDataAccessors;
@@ -309,6 +321,40 @@ protected:
     virtual void OnDataAccessorsInitialized(const TDataAccessorsInitializationContext& context) = 0;
 
 public:
+    void SetPackedBloomIndexIds(std::vector<ui32>&& indexIds, const ui32 portionsCount) {
+        PackedBloomIndexIds = std::move(indexIds);
+        PackedBloomGroupPortionsCount = portionsCount;
+    }
+
+    void SetPackedBloomStorageId(const TString& storageId) {
+        PackedBloomStorageId = storageId;
+    }
+
+    const TString& GetPackedBloomStorageId() const {
+        YDB_LOG_VERIFY(PackedBloomStorageId);
+        return PackedBloomStorageId;
+    }
+
+    const std::vector<ui32>& GetPackedBloomIndexIds() const {
+        return PackedBloomIndexIds;
+    }
+
+    ui32 GetPackedBloomGroupPortionsCount() const {
+        return PackedBloomGroupPortionsCount;
+    }
+
+    void AddPackedBloomGroup(const ui32 indexId, const TUnifiedBlobId& blobId, std::vector<ui32>&& memberIndexes) {
+        PackedBloomGroups.emplace_back(TPackedBloomGroupWrite{ indexId, blobId, std::move(memberIndexes), {}, {} });
+    }
+
+    std::vector<TPackedBloomGroupWrite>& MutablePackedBloomGroups() {
+        return PackedBloomGroups;
+    }
+
+    const std::vector<TPackedBloomGroupWrite>& GetPackedBloomGroups() const {
+        return PackedBloomGroups;
+    }
+
     void SetStage(const NChanges::EStage stage);
 
     bool IsActive() const {

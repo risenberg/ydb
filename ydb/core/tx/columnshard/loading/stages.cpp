@@ -68,6 +68,33 @@ bool TStoragesManagerInitializer::DoPrecharge(NTabletFlatExecutor::TTransactionC
            (int)Schema::Precharge<Schema::BorrowedBlobIds>(db, txc.DB.GetScheme());
 }
 
+bool TPackedBloomGroupsInitializer::DoExecute(NTabletFlatExecutor::TTransactionContext& txc, const TActorContext& /*ctx*/) {
+    NIceDb::TNiceDb db(txc.DB);
+    auto rowset = db.Table<Schema::IndexGroups>().Select();
+    if (!rowset.IsReady()) {
+        return false;
+    }
+    std::vector<NOlap::NIndexes::TPackedBloomGroups::TEntry> entries;
+    while (!rowset.EndOfSet()) {
+        auto blobId = NOlap::TUnifiedBlobId::BuildFromString(rowset.GetValue<Schema::IndexGroups::BlobId>(), nullptr);
+        YDB_LOG_VERIFY(blobId.IsSuccess(), {"error", blobId.GetErrorMessage()});
+        entries.emplace_back(
+            NOlap::NIndexes::TPackedBloomGroups::TEntry{ NOlap::TInternalPathId::FromRawValue(rowset.GetValue<Schema::IndexGroups::PathId>()),
+                rowset.GetValue<Schema::IndexGroups::IndexId>(), rowset.GetValue<Schema::IndexGroups::PortionId>(),
+                { blobId.DetachResult(), rowset.GetValue<Schema::IndexGroups::Slot>() } });
+        if (!rowset.Next()) {
+            return false;
+        }
+    }
+    Self->GetPackedBloomGroups()->Replace(std::move(entries));
+    return true;
+}
+
+bool TPackedBloomGroupsInitializer::DoPrecharge(NTabletFlatExecutor::TTransactionContext& txc, const TActorContext& /*ctx*/) {
+    NIceDb::TNiceDb db(txc.DB);
+    return Schema::Precharge<Schema::IndexGroups>(db, txc.DB.GetScheme());
+}
+
 bool TDBLocksInitializer::DoExecute(NTabletFlatExecutor::TTransactionContext& txc, const TActorContext& /*ctx*/) {
     if (txc.DB.GetScheme().GetTableInfo(Schema::Locks::TableId)) {
         TColumnShardLocksDb locksDb(*Self, txc);

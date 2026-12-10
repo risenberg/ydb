@@ -5,9 +5,48 @@
 #include <ydb/core/tx/conveyor/usage/service.h>
 #include <ydb/core/tx/conveyor_composite/usage/service.h>
 
+#include <atomic>
+
 #define YDB_LOG_THIS_FILE_COMPONENT NKikimrServices::TX_COLUMNSHARD_SCAN
 
 namespace NKikimr::NOlap::NReader::NCommon {
+
+namespace {
+
+class TPackedBloomWaiter {
+private:
+    std::atomic<size_t> Remaining;
+    std::unique_ptr<TDataSourceLease> SourceLease;
+    TFetchingScriptCursor Cursor;
+
+public:
+    TPackedBloomWaiter(const size_t count, std::unique_ptr<TDataSourceLease> sourceLease, const TFetchingScriptCursor& cursor)
+        : Remaining(count)
+        , SourceLease(std::move(sourceLease))
+        , Cursor(cursor)
+    {
+    }
+
+    void OnReady() {
+        if (Remaining.fetch_sub(1) != 1) {
+            return;
+        }
+        const auto& context = *SourceLease->GetSource().GetContext()->GetCommonContext();
+        auto task = std::make_shared<TStepAction>(std::move(SourceLease), std::move(Cursor), context.GetScanActorId(), false);
+        context.SendTaskToExecute(task);
+    }
+};
+
+}   // namespace
+
+void TPackedBloomWaitJob::Start(std::unique_ptr<TDataSourceLease> sourceLease) {
+    auto waiter = std::make_shared<TPackedBloomWaiter>(States.size(), std::move(sourceLease), Cursor);
+    for (const auto& state : States) {
+        state->Subscribe([waiter]() {
+            waiter->OnReady();
+        });
+    }
+}
 
 void TBlobsFetcherTask::TStartJob::Start(std::unique_ptr<TDataSourceLease> sourceLease) {
     auto task = std::make_shared<TBlobsFetcherTask>(ReadActions, std::move(sourceLease), Step, TaskCustomer);
@@ -58,6 +97,9 @@ void TColumnsFetcherTask::TStartJob::Start(std::unique_ptr<TDataSourceLease> sou
 }
 
 bool TColumnsFetcherTask::DoOnError(const TString& storageId, const TBlobRange& range, const IBlobsReadingAction::TErrorStatus& status) {
+    for (const auto& [_, fetcher] : DataFetchers) {
+        fetcher->OnReadError();
+    }
     YDB_LOG_ERROR_COMP(NKikimrServices::TX_COLUMNSHARD_SCAN, "",
         {"errorOnBlobReading", range},
         {"scanActorId", SourceLease->GetSource().GetContext()->GetCommonContext()->GetScanActorId()},
@@ -93,8 +135,19 @@ void TColumnsFetcherTask::DoOnDataReady(const std::shared_ptr<NResourceBroker::N
     YDB_LOG_VERIFY(blobsData.IsEmpty());
     if (readActions.IsEmpty()) {
         FOR_DEBUG_LOG(NKikimrServices::COLUMNSHARD_SCAN_EVLOG, source.AddEvent("cf_finished"));
+        std::vector<std::shared_ptr<TPackedBloomReadState>> pendingPackedReads;
         for (auto&& i : DataFetchers) {
             source.MutableStageData().AddFetcher(i.second);
+            if (auto state = i.second->GetPendingPackedBloomRead()) {
+                pendingPackedReads.emplace_back(state);
+            }
+        }
+        if (!pendingPackedReads.empty()) {
+            if (signals) {
+                signals->AddExecutionDuration(TMonotonic::Now() - start);
+            }
+            TPackedBloomWaitJob(std::move(pendingPackedReads), Cursor).Start(std::move(SourceLease));
+            return;
         }
         const auto& commonContext = *source.GetContext()->GetCommonContext();
         auto task = std::make_shared<TStepAction>(std::move(SourceLease), std::move(Cursor), commonContext.GetScanActorId(), false);

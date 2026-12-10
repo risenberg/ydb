@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <mutex>
 
 namespace NKikimr::NWrappers::NExternalStorage {
@@ -93,6 +94,7 @@ public:
 
 private:
     THolder<Aws::S3::S3Client> Client;
+    THolder<Aws::S3::S3Client> HedgeClient;
     const Aws::Client::ClientConfiguration Config;
     const Aws::Auth::AWSCredentials Credentials;
     const TString Bucket;
@@ -103,6 +105,9 @@ private:
     mutable std::mutex RunningQueriesMutex;
     mutable std::condition_variable RunningQueriesNotifier;
     mutable int RunningQueriesCount = 0;
+    const bool HedgeGetObjects = std::getenv("YDB_S3_HEDGE_TAIL_5_PERCENT") != nullptr;
+
+    static Aws::Client::ClientConfiguration MakeHedgeConfig(const Aws::Client::ClientConfiguration& config);
 
     template <typename TRequest, typename TOutcome>
     using THandler = std::function<void(const Aws::S3::S3Client*, const TRequest&, const TOutcome&, const std::shared_ptr<const Aws::Client::AsyncCallerContext>&)>;
@@ -185,6 +190,10 @@ public:
         , Verbose(verbose)
         , Counters(std::move(counters))
     {
+        if (HedgeGetObjects) {
+            HedgeClient.Reset(new Aws::S3::S3Client(credentials, MakeHedgeConfig(config),
+                Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never, useVirtualAddressing));
+        }
     }
 
     ~TS3ExternalStorage();

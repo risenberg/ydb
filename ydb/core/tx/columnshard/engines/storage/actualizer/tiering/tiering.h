@@ -1,6 +1,7 @@
 #pragma once
 #include "counters.h"
 
+#include <ydb/core/tx/columnshard/data_locks/manager/manager.h>
 #include <ydb/core/tx/columnshard/engines/scheme/tiering/tier_info.h>
 #include <ydb/core/tx/columnshard/engines/scheme/versions/abstract_scheme.h>
 #include <ydb/core/tx/columnshard/engines/storage/actualizer/abstract/abstract.h>
@@ -117,6 +118,18 @@ private:
         }
     };
 
+    struct TReadyBloomPortion {
+        std::shared_ptr<TPortionInfo> Portion;
+        TFullActualizationInfo Info;
+        std::vector<ui32> IndexIds;
+        ui32 GroupSize;
+    };
+
+    struct TPackedBloomSettings {
+        std::vector<ui32> IndexIds;
+        ui32 GroupSize = 0;
+    };
+
     std::optional<TTiering> Tiering;
     std::optional<ui32> TieringColumnId;
 
@@ -128,8 +141,16 @@ private:
     THashMap<ui64, TFindActualizationInfo> PortionsInfo;
     THashSet<ui64> NewPortionIds;
     THashMap<ui64, std::shared_ptr<arrow::Scalar>> MaxByPortionId;
+    THashMap<ui64, std::unique_ptr<NDataLocks::TLockLease>> BloomReservations;
 
     std::optional<TFullActualizationInfo> BuildActualizationInfo(const TPortionInfo& portion, const TInstant now) const;
+    std::optional<TPackedBloomSettings> GetTieredBloomGroupSettings(const TFullActualizationInfo& info) const;
+    bool ReserveBloomPortions(
+        const std::vector<TReadyBloomPortion>& portions, const size_t first, const size_t count, TTieringProcessContext& tasksContext);
+    size_t ProcessBloomRun(const std::vector<TReadyBloomPortion>& portions, TTieringProcessContext& tasksContext, THashSet<ui64>& selected,
+        THashSet<ui64>& deferred);
+    THashSet<ui64> ExtractPackedBloomGroups(
+        TTieringProcessContext& tasksContext, const TExternalTasksContext& externalContext, THashSet<ui64>& selected);
 
     void AddPortionImpl(const TPortionInfo& portion, const TInstant now);
 

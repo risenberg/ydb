@@ -1,13 +1,17 @@
 #include "tiering.h"
 
+#include <ydb/core/tx/columnshard/data_locks/locks/list.h>
 #include <ydb/core/tx/columnshard/data_locks/manager/manager.h>
 #include <ydb/core/tx/columnshard/engines/changes/abstract/abstract.h>
 #include <ydb/core/tx/columnshard/engines/changes/actualization/construction/context.h>
 #include <ydb/core/tx/columnshard/engines/column_engine.h>
 #include <ydb/core/tx/columnshard/engines/scheme/index_info.h>
 #include <ydb/core/tx/columnshard/engines/scheme/versions/versioned_index.h>
+#include <ydb/core/tx/columnshard/engines/storage/indexes/bloom/meta.h>
 #include <ydb/core/tx/columnshard/engines/storage/indexes/min_max/meta.h>
 #include <ydb/core/tx/columnshard/hooks/abstract/abstract.h>
+
+#include <algorithm>
 
 namespace NKikimr::NOlap::NActualizer {
 
@@ -201,6 +205,7 @@ void TTieringActualizer::ActualizePortionInfo(const TPortionDataAccessor& access
 }
 
 void TTieringActualizer::DoRemovePortion(const ui64 portionId) {
+    BloomReservations.erase(portionId);
     MaxByPortionId.erase(portionId);
     NewPortionIds.erase(portionId);
     auto it = PortionsInfo.find(portionId);
@@ -215,10 +220,170 @@ void TTieringActualizer::DoRemovePortion(const ui64 portionId) {
     PortionsInfo.erase(it);
 }
 
+std::optional<TTieringActualizer::TPackedBloomSettings> TTieringActualizer::GetTieredBloomGroupSettings(
+    const TFullActualizationInfo& info) const {
+    if (info.GetTargetTierName() == IStoragesManager::DefaultStorageId || info.GetTargetTierName() == NTiering::NCommon::DeleteTierName) {
+        return std::nullopt;
+    }
+    TPackedBloomSettings result;
+    for (const auto& [indexId, indexMeta] : info.GetTargetScheme()->GetIndexInfo().GetIndexes()) {
+        const auto& meta = *indexMeta.GetObjectPtrVerified();
+        const ui32 groupSize = meta.GetPackedGroupPortionsCount();
+        if (groupSize > 1 && meta.GetClassName() == NIndexes::TBloomIndexMeta::GetClassNameStatic() && meta.GetInheritPortionStorage() &&
+            meta.GetDefaultStorageId() == IStoragesManager::DefaultStorageId) {
+            if (result.GroupSize && result.GroupSize != groupSize) {
+                return std::nullopt;
+            }
+            result.GroupSize = groupSize;
+            result.IndexIds.emplace_back(indexId);
+        }
+    }
+    if (result.IndexIds.empty()) {
+        return std::nullopt;
+    }
+    std::sort(result.IndexIds.begin(), result.IndexIds.end());
+    return result;
+}
+
+bool TTieringActualizer::ReserveBloomPortions(
+    const std::vector<TReadyBloomPortion>& portions, const size_t first, const size_t count, TTieringProcessContext& tasksContext) {
+    size_t newReservations = 0;
+    for (size_t i = first; i < first + count; ++i) {
+        if (!BloomReservations.contains(portions[i].Portion->GetPortionId())) {
+            if (tasksContext.DataLocksManager->IsLocked(*portions[i].Portion, NDataLocks::ELockCategory::Actualization)) {
+                return false;
+            }
+            ++newReservations;
+        }
+    }
+    if (BloomReservations.size() + newReservations > portions[first].GroupSize) {
+        return false;
+    }
+    for (size_t i = first; i < first + count; ++i) {
+        const auto& portion = portions[i].Portion;
+        if (BloomReservations.contains(portion->GetPortionId())) {
+            continue;
+        }
+        const TString name = TStringBuilder() << "packed-bloom-tiering:" << PathId.GetRawValue() << ":" << portion->GetPortionId();
+        auto lock = std::make_shared<NDataLocks::TListPortionsLock>(
+            name, std::vector<TPortionInfo::TConstPtr>{ portion }, NDataLocks::ELockCategory::TieringReservation);
+        auto guard = tasksContext.DataLocksManager->RegisterLock(lock);
+        BloomReservations.emplace(portion->GetPortionId(), std::make_unique<NDataLocks::TLockLease>(tasksContext.DataLocksManager, guard));
+    }
+    return true;
+}
+
+size_t TTieringActualizer::ProcessBloomRun(
+    const std::vector<TReadyBloomPortion>& portions, TTieringProcessContext& tasksContext, THashSet<ui64>& selected, THashSet<ui64>& deferred) {
+    const ui32 groupSize = portions.front().GroupSize;
+    size_t first = 0;
+    for (; first + groupSize <= portions.size(); first += groupSize) {
+        if (!ReserveBloomPortions(portions, first, groupSize, tasksContext)) {
+            continue;
+        }
+        std::vector<TTieringProcessContext::TGroupPortion> members;
+        std::vector<std::unique_ptr<NDataLocks::TLockLease>> leases;
+        for (size_t i = first; i < first + groupSize; ++i) {
+            const auto& candidate = portions[i];
+            auto schema = candidate.Portion->GetSchema(VersionedIndex);
+            TPortionEvictionFeatures features(candidate.Portion->GetSchemaVersionVerified(), schema, candidate.Info.GetTargetScheme(),
+                candidate.Portion->GetTierNameDef(IStoragesManager::DefaultStorageId));
+            features.SetTargetTierName(candidate.Info.GetTargetTierName());
+            members.emplace_back(TTieringProcessContext::TGroupPortion{ candidate.Portion, std::move(features), candidate.Info.GetLateness() });
+            auto reservation = BloomReservations.find(candidate.Portion->GetPortionId());
+            leases.emplace_back(std::move(reservation->second));
+            BloomReservations.erase(reservation);
+        }
+        const auto result = tasksContext.AddGroup(std::move(members), std::move(leases), std::vector<ui32>(portions[first].IndexIds), groupSize,
+            portions[first].Info.GetTargetTierName());
+        for (size_t i = first; i < first + groupSize; ++i) {
+            const ui64 portionId = portions[i].Portion->GetPortionId();
+            if (result == TTieringProcessContext::EAddPortionResult::SUCCESS) {
+                selected.emplace(portionId);
+            } else if (result != TTieringProcessContext::EAddPortionResult::GROUP_TOO_LARGE) {
+                deferred.emplace(portionId);
+            }
+        }
+    }
+    return first;
+}
+
+THashSet<ui64> TTieringActualizer::ExtractPackedBloomGroups(
+    TTieringProcessContext& tasksContext, const TExternalTasksContext& externalContext, THashSet<ui64>& selected) {
+    THashSet<ui64> deferred;
+    std::vector<std::shared_ptr<TPortionInfo>> sorted;
+    for (const auto& [_, portion] : externalContext.GetPortions()) {
+        if (portion->GetPathId() == PathId) {
+            sorted.emplace_back(portion);
+        }
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) {
+        if (left->IndexKeyStart() < right->IndexKeyStart()) {
+            return true;
+        }
+        if (right->IndexKeyStart() < left->IndexKeyStart()) {
+            return false;
+        }
+        return left->GetPortionId() < right->GetPortionId();
+    });
+    std::vector<std::vector<TReadyBloomPortion>> runs;
+    std::vector<TReadyBloomPortion> run;
+    for (const auto& portion : sorted) {
+        auto info = BuildActualizationInfo(*portion, tasksContext.GetActualInstant());
+        if (!PortionsInfo.contains(portion->GetPortionId()) || !info ||
+            info->GetWaitInstant(tasksContext.GetActualInstant()) > tasksContext.GetActualInstant() ||
+            portion->GetTierNameDef(IStoragesManager::DefaultStorageId) == info->GetTargetTierName()) {
+            continue;
+        }
+        auto settings = GetTieredBloomGroupSettings(*info);
+        if (!settings) {
+            continue;
+        }
+        if (!run.empty() &&
+            (run.front().Info.GetAddress() != info->GetAddress() || run.front().Info.GetTargetTierName() != info->GetTargetTierName() ||
+                run.front().IndexIds != settings->IndexIds || run.front().GroupSize != settings->GroupSize)) {
+            runs.emplace_back(std::move(run));
+            run.clear();
+        }
+        run.emplace_back(TReadyBloomPortion{ portion, std::move(*info), std::move(settings->IndexIds), settings->GroupSize });
+    }
+    if (!run.empty()) {
+        runs.emplace_back(std::move(run));
+    }
+    BloomReservations.clear();
+    std::optional<std::pair<size_t, size_t>> firstIncomplete;
+    for (size_t i = 0; i < runs.size(); ++i) {
+        const size_t first = ProcessBloomRun(runs[i], tasksContext, selected, deferred);
+        if (!firstIncomplete && first < runs[i].size()) {
+            firstIncomplete.emplace(i, first);
+        }
+    }
+    if (firstIncomplete) {
+        const auto& [runIndex, first] = *firstIncomplete;
+        const auto& incomplete = runs[runIndex];
+        if (ReserveBloomPortions(incomplete, first, incomplete.size() - first, tasksContext)) {
+            for (size_t i = first; i < incomplete.size(); ++i) {
+                deferred.emplace(incomplete[i].Portion->GetPortionId());
+            }
+        }
+    }
+    return deferred;
+}
+
 void TTieringActualizer::DoExtractTasks(
     TTieringProcessContext& tasksContext, const TExternalTasksContext& externalContext, TInternalTasksContext& /*internalContext*/) {
     THashSet<ui64> portionIds;
     THashSet<ui64> rejectedPortions;
+    bool hasPackedBloom = false;
+    if (Tiering) {
+        for (const auto& [_, indexMeta] : VersionedIndex.GetLastSchema()->GetIndexInfo().GetIndexes()) {
+            if (indexMeta.GetObjectPtrVerified()->GetPackedGroupPortionsCount() > 1) {
+                hasPackedBloom = true;
+                break;
+            }
+        }
+    }
+    const THashSet<ui64> deferred = hasPackedBloom ? ExtractPackedBloomGroups(tasksContext, externalContext, portionIds) : THashSet<ui64>();
     for (auto&& [address, addressPortions] : PortionIdByWaitDuration) {
         if (addressPortions.GetPortions().size() && tasksContext.GetActualInstant() < addressPortions.GetPortions().begin()->first) {
             Counters.SkipEvictionForTooEarly->Add(1);
@@ -235,6 +400,9 @@ void TTieringActualizer::DoExtractTasks(
             }
             bool limitEnriched = false;
             for (auto&& p : portions) {
+                if (deferred.contains(p) || portionIds.contains(p)) {
+                    continue;
+                }
                 const auto& portion = externalContext.GetPortionVerified(p);
                 auto info = BuildActualizationInfo(*portion, tasksContext.GetActualInstant());
                 if (!info) {
@@ -256,6 +424,9 @@ void TTieringActualizer::DoExtractTasks(
                         break;
                     case TTieringProcessContext::EAddPortionResult::SUCCESS:
                         YDB_LOG_VERIFY(portionIds.emplace(portion->GetPortionId()).second);
+                        break;
+                    case TTieringProcessContext::EAddPortionResult::GROUP_TOO_LARGE:
+                        YDB_LOG_VERIFY(false);
                         break;
                 }
                 if (limitEnriched) {
@@ -316,6 +487,7 @@ void TTieringActualizer::Refresh(const std::optional<TTiering>& info, const TAdd
     PortionsInfo.clear();
     NewPortionIds.clear();
     PortionIdByWaitDuration.clear();
+    BloomReservations.clear();
     if (newTieringColumnId != TieringColumnId) {
         MaxByPortionId.clear();
     }

@@ -43,6 +43,10 @@ PEERDIR(
     ydb/public/sdk/cpp/src/client/operation
 )
 
+IF (OS_LINUX)
+    LINKER_SCRIPT(${ARCADIA_ROOT}/ydb/apps/ydbd/strip_debug.ld)
+ENDIF()
+
 YQL_LAST_ABI_VERSION()
 
 END()

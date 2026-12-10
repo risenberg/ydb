@@ -8,33 +8,33 @@ namespace NKikimr::NOlap::NActualizer {
 class TController {
 private:
     THashMap<NActualizer::TRWAddress, i32> ActualizationsInProgress;
-    ui32 GetLimitForAddress(const NActualizer::TRWAddress& address) const;
+    ui32 GetLimitForAddress(const NActualizer::TRWAddress& address, bool packedBloomGroup) const;
 
 public:
-    void StartActualization(const NActualizer::TRWAddress& address) {
+    void StartActualization(const NActualizer::TRWAddress& address, bool packedBloomGroup) {
         YDB_LOG_DEBUG_COMP(NKikimrServices::TX_COLUMNSHARD_ACTUALIZATION, "",
             {"event", "actualization_start"},
             {"count", ActualizationsInProgress[address]},
-            {"limit", GetLimitForAddress(address)},
+            {"limit", GetLimitForAddress(address, packedBloomGroup)},
             {"rw", address.DebugString()});
-        YDB_LOG_VERIFY(++ActualizationsInProgress[address] <= (i32)GetLimitForAddress(address));
+        YDB_LOG_VERIFY(++ActualizationsInProgress[address] <= (i32)GetLimitForAddress(address, packedBloomGroup));
     }
 
-    void FinishActualization(const NActualizer::TRWAddress& address) {
+    void FinishActualization(const NActualizer::TRWAddress& address, bool packedBloomGroup) {
         YDB_LOG_DEBUG_COMP(NKikimrServices::TX_COLUMNSHARD_ACTUALIZATION, "",
             {"event", "actualization_finished"},
             {"count", ActualizationsInProgress[address]},
-            {"limit", GetLimitForAddress(address)},
+            {"limit", GetLimitForAddress(address, packedBloomGroup)},
             {"rw", address.DebugString()});
         YDB_LOG_VERIFY(--ActualizationsInProgress[address] >= 0);
     }
 
-    bool IsNewTaskAvailable(const NActualizer::TRWAddress& address, const ui32 readyTemporaryTasks) const {
+    bool IsNewTaskAvailable(const NActualizer::TRWAddress& address, const ui32 readyTemporaryTasks, bool packedBloomGroup) const {
         auto it = ActualizationsInProgress.find(address);
         if (it == ActualizationsInProgress.end()) {
-            return readyTemporaryTasks < GetLimitForAddress(address);
+            return readyTemporaryTasks < GetLimitForAddress(address, packedBloomGroup);
         } else {
-            return it->second + readyTemporaryTasks < GetLimitForAddress(address);
+            return it->second + readyTemporaryTasks < GetLimitForAddress(address, packedBloomGroup);
         }
     }
 };

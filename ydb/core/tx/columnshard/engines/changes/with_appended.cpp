@@ -39,6 +39,15 @@ void TChangesWithAppend::DoWriteIndexOnExecute(NColumnShard::TColumnShard* self,
         context.EngineLogs.GetGranuleVerified(portionInfo->GetPathId()).AppendPortionOnExecute(context.DBWrapper,
             portionInfoWithBlobs.GetPortionResult());
     }
+    NIceDb::TNiceDb db(*context.DB);
+    for (const auto& group : GetPackedBloomGroups()) {
+        for (ui32 slot = 0; slot < group.PortionIds.size(); ++slot) {
+            db.Table<NColumnShard::Schema::IndexGroups>()
+                .Key(group.PathId.GetRawValue(), group.IndexId, group.PortionIds[slot])
+                .Update(NIceDb::TUpdate<NColumnShard::Schema::IndexGroups::BlobId>(group.BlobId.ToStringNew()),
+                    NIceDb::TUpdate<NColumnShard::Schema::IndexGroups::Slot>(slot));
+        }
+    }
 }
 
 void TChangesWithAppend::DoWriteIndexOnComplete(NColumnShard::TColumnShard* self, TWriteIndexCompleteContext& context) {
@@ -79,6 +88,14 @@ void TChangesWithAppend::DoWriteIndexOnComplete(NColumnShard::TColumnShard* self
     for (auto& portionBuilder : AppendedPortions) {
         context.EngineLogs.AppendPortion(portionBuilder.GetPortionResultPtr());
     }
+    if (self) {
+        for (const auto& group : GetPackedBloomGroups()) {
+            for (ui32 slot = 0; slot < group.PortionIds.size(); ++slot) {
+                self->GetPackedBloomGroups()->Add(group.PathId, group.IndexId, group.PortionIds[slot], { group.BlobId, slot });
+            }
+            NYDBTest::TControllers::GetColumnShardController()->OnPackedBloomGroupPublished(group.PortionIds.size());
+        }
+    }
 }
 
 void TChangesWithAppend::DoCompile(TFinalizationContext& context) {
@@ -93,6 +110,13 @@ void TChangesWithAppend::DoCompile(TFinalizationContext& context) {
 void TChangesWithAppend::DoOnAfterCompile(const TFinalizationContext& context) {
     for (auto&& i : AppendedPortions) {
         i.FinalizePortionConstructor(context.GetSnapshot());
+    }
+    for (auto& group : MutablePackedBloomGroups()) {
+        for (const ui32 index : group.MemberIndexes) {
+            const auto& portionInfo = AppendedPortions[index].GetPortionResult().GetPortionInfo();
+            group.PathId = portionInfo.GetPathId();
+            group.PortionIds.emplace_back(portionInfo.GetPortionId());
+        }
     }
 }
 

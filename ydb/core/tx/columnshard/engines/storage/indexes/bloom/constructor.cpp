@@ -52,7 +52,8 @@ std::shared_ptr<IIndexMeta> TBloomIndexConstructor::DoCreateIndexMeta(
 
     const ui32 columnId = columnInfo->GetId();
     return std::make_shared<TBloomIndexMeta>(indexId, indexName, GetStorageId().value_or(NBlobOperations::TGlobal::DefaultStorageId),
-        GetInheritPortionStorage().value_or(false), columnId, Request, GetDataExtractor(), TBase::GetBitsStorageConstructor());
+        GetInheritPortionStorage().value_or(false), columnId, Request, GetDataExtractor(), TBase::GetBitsStorageConstructor(),
+        PackedGroupPortionsCount.value_or(0));
 }
 
 std::shared_ptr<IIndexMeta> TBloomIndexConstructor::DoCreateOrPatchIndexMeta(const ui32 indexId, const TString& indexName,
@@ -61,6 +62,9 @@ std::shared_ptr<IIndexMeta> TBloomIndexConstructor::DoCreateOrPatchIndexMeta(con
 }
 
 TConclusionStatus TBloomIndexConstructor::ValidateValues() const {
+    if (PackedGroupPortionsCount == 1) {
+        return TConclusionStatus::Fail("packed_group_portions_count must be 0 or at least 2");
+    }
     return ValidateRequest(Request);
 }
 
@@ -77,6 +81,12 @@ NKikimr::TConclusionStatus TBloomIndexConstructor::DoDeserializeFromJson(const N
     }
 
     Request.FalsePositiveProbability = jsonInfo[NIndexParameters::FalsePositiveProbability].GetDouble();
+    auto groupCount = NIndexParameters::MakeOptionalUintField(
+        NIndexParameters::PackedGroupPortionsCount, PackedGroupPortionsCount, "packed_group_portions_count must be an unsigned integer")
+                          .Parse(jsonInfo);
+    if (groupCount.IsFail()) {
+        return groupCount;
+    }
     return ValidateValues();
 }
 
@@ -98,6 +108,9 @@ NKikimr::TConclusionStatus TBloomIndexConstructor::DoDeserializeFromProto(const 
     }
 
     Request = TRequestSettings::FromProtoFilter(bFilter);
+    if (bFilter.HasPackedGroupPortionsCount()) {
+        PackedGroupPortionsCount = bFilter.GetPackedGroupPortionsCount();
+    }
     return ValidateValues();
 }
 
@@ -105,6 +118,9 @@ void TBloomIndexConstructor::DoSerializeToProto(NKikimrSchemeOp::TOlapIndexReque
     auto* filterProto = proto.MutableBloomFilter();
     TBase::SerializeToProtoImpl(*filterProto);
     Request.SerializeToProtoFilter(*filterProto);
+    if (PackedGroupPortionsCount) {
+        filterProto->SetPackedGroupPortionsCount(*PackedGroupPortionsCount);
+    }
 }
 
 }   // namespace NKikimr::NOlap::NIndexes

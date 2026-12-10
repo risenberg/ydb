@@ -320,6 +320,10 @@ public:
     void AddIndex(const TIndexChunk& chunk) {
         Indexes.emplace_back(chunk);
     }
+
+    const std::vector<TIndexChunk>& GetIndexes() const {
+        return Indexes;
+    }
 };
 
 }   // namespace NKikimr::NOlap

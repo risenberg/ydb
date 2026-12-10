@@ -20,6 +20,7 @@ public:
 
 private:
     TRequestSettings Request;
+    std::optional<ui32> PackedGroupPortionsCount;
     static inline auto Registrator = TFactory::TRegistrator<TBloomIndexConstructor>(GetClassNameStatic());
 
 protected:

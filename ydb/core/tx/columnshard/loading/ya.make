@@ -12,6 +12,7 @@ PEERDIR(
     ydb/core/tx/columnshard/blobs_action/events
     ydb/core/tx/columnshard/data_locks/manager
     ydb/core/tx/columnshard/data_sharing
+    ydb/core/tx/columnshard/engines/storage/indexes/bloom
 )
 
 END()

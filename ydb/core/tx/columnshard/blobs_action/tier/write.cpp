@@ -38,6 +38,11 @@ NKikimr::NOlap::TUnifiedBlobId TWriteAction::AllocateNextBlobId(const TString& d
         Max<ui32>(), TLogoBlobID(TabletId, Generation, Step, TObjectKey(GetStorageId()).GetChannelForWriting(), data.size(), ++BlobIdsCounter));
 }
 
+TUnifiedBlobId TWriteAction::AllocateNextIndexGroupBlobId(const TString& data) {
+    return TUnifiedBlobId(
+        Max<ui32>(), TLogoBlobID(TabletId, Generation, Step, TObjectKey::IndexGroupLayoutChannel, data.size(), ++BlobIdsCounter));
+}
+
 void TWriteAction::DoOnCompleteTxAfterWrite(NColumnShard::TColumnShard& /*self*/, const bool blobsWroteSuccessfully) {
     if (!blobsWroteSuccessfully) {
         for (auto&& i : GetBlobsForWrite()) {

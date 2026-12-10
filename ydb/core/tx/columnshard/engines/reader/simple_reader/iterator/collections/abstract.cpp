@@ -17,6 +17,14 @@ ISourcesCollection::ISourcesCollection(
     }
 }
 
+void ISourcesCollection::OnSourceFinished(const NCommon::IDataSource& source) {
+    DoOnSourceFinished(source);
+    Context->GetGetObjectHedgeControl()->OnPortionReady();
+    if (!source.IsInFlightReleased()) {
+        SourcesInFlightCount.Dec();
+    }
+}
+
 TString ISourcesCollection::DebugString() const {
     TStringBuilder sb;
     sb << "{";

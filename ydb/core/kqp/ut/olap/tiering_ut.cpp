@@ -100,6 +100,51 @@ public:
     }
 };
 
+class TPackedBloomController : public NOlap::TWaitCompactionController {
+  private:
+    mutable TMutex Mutex;
+    TManualEvent GroupPublished;
+    std::vector<ui32> PublishedGroupSizes;
+    THashMap<TString, ui32> GroupReads;
+    THashMap<TString, THashSet<ui64>> GroupCheckedPortions;
+
+    void OnPackedBloomGroupPublished(const ui32 portionsCount) override {
+        {
+            TGuard<TMutex> guard(Mutex);
+            PublishedGroupSizes.push_back(portionsCount);
+        }
+        GroupPublished.Signal();
+    }
+
+    void OnPackedBloomGroupReadStarted(const TString& groupId) override {
+        TGuard<TMutex> guard(Mutex);
+        ++GroupReads[groupId];
+    }
+
+    void OnPackedBloomFilterChecked(const TString& groupId, const ui64 portionId) override {
+        TGuard<TMutex> guard(Mutex);
+        GroupCheckedPortions[groupId].emplace(portionId);
+    }
+
+  public:
+    bool WaitForGroup(const TDuration timeout) { return GroupPublished.WaitT(timeout); }
+
+    std::vector<ui32> GetPublishedGroupSizes() const {
+        TGuard<TMutex> guard(Mutex);
+        return PublishedGroupSizes;
+    }
+
+    THashMap<TString, ui32> GetGroupReads() const {
+        TGuard<TMutex> guard(Mutex);
+        return GroupReads;
+    }
+
+    THashMap<TString, THashSet<ui64>> GetGroupCheckedPortions() const {
+        TGuard<TMutex> guard(Mutex);
+        return GroupCheckedPortions;
+    }
+};
+
 template <class TCtrl = NOlap::TWaitCompactionController>
 class TTieringTestHelper {
 private:
@@ -1513,6 +1558,85 @@ Y_UNIT_TEST_SUITE(KqpOlapTiering) {
         }
     }
 
+    Y_UNIT_TEST(PackedBloomGroupOnTiering) {
+        using namespace NWrappers::NExternalStorage;
+        Singleton<TFakeExternalStorage>()->Clear();
+        TTieringTestHelper<TPackedBloomController> tieringHelper{
+            true, [](TKikimrSettings& settings) {
+                settings.AppConfig.MutableFeatureFlags()->SetEnableLocalBloomFilterIndex(true);
+            }};
+        const TString tablePath = "/Root/olapTable";
+        tieringHelper.SetTablePath(tablePath);
+        auto& testHelper = tieringHelper.GetTestHelper();
+        auto& controller = tieringHelper.GetCsController();
+        controller->SetCompactionControl(NYDBTest::EOptimizerCompactionWeightControl::Disable);
+        controller->SetOverrideBlobSplitSettings(NOlap::NSplitter::TSplitSettings().SetMaxPortionSize(256 * 1024));
+        tieringHelper.GetOlapHelper().CreateTestOlapStandaloneTable("olapTable", 1);
+
+        auto alter = testHelper.GetSession()
+                         .ExecuteSchemeQuery(R"(
+            ALTER OBJECT `/Root/olapTable` (TYPE TABLE) SET (ACTION=UPSERT_INDEX, NAME=idx_uid_bloom, TYPE=BLOOM_FILTER,
+                FEATURES=`{"column_name":"uid","false_positive_probability":0.001,"inherit_portion_storage":true,"packed_group_portions_count":2}`);
+        )")
+                         .GetValueSync();
+        UNIT_ASSERT_C(alter.IsSuccess(), alter.GetIssues().ToString());
+
+        alter = testHelper.GetSession()
+                    .ExecuteSchemeQuery(R"(
+            ALTER OBJECT `/Root/olapTable` (TYPE TABLE) SET (ACTION=UPSERT_OPTIONS,
+                `COMPACTION_PLANNER.CLASS_NAME`=`lc-buckets`,
+                `COMPACTION_PLANNER.FEATURES`=`
+                {"levels" : [{"class_name" : "Zero", "portions_live_duration" : "10s",
+                              "expected_blobs_size" : 2048000, "portions_count_available" : 1},
+                             {"class_name" : "Zero"}]}`);
+        )")
+                    .GetValueSync();
+        UNIT_ASSERT_C(alter.IsSuccess(), alter.GetIssues().ToString());
+
+        WriteTestData(testHelper.GetKikimr(), tablePath, 1000000, 300000000, 10000);
+        WriteTestData(testHelper.GetKikimr(), tablePath, 1100000, 300100000, 10000);
+        WriteTestData(testHelper.GetKikimr(), tablePath, 1200000, 300200000, 10000);
+        WriteTestData(testHelper.GetKikimr(), tablePath, 1300000, 300300000, 10000);
+        WriteTestData(testHelper.GetKikimr(), tablePath, 1400000, 300400000, 10000);
+        WriteTestData(testHelper.GetKikimr(), tablePath, 2000000, 200000000, 70000);
+        WriteTestData(testHelper.GetKikimr(), tablePath, 3000000, 100000000, 110000);
+        const auto compactionsBefore = controller->GetCompactionFinishedCounter().Val();
+        controller->SetCompactionControl(NYDBTest::EOptimizerCompactionWeightControl::Force);
+        controller->WaitCondition(TDuration::Seconds(30),
+                                  [&] { return controller->GetCompactionFinishedCounter().Val() > compactionsBefore; });
+        controller->WaitCompactions(TDuration::Seconds(30));
+        controller->SetCompactionControl(NYDBTest::EOptimizerCompactionWeightControl::Disable);
+        auto tableClient = testHelper.GetKikimr().GetTableClient();
+        auto portions = ExecuteScanQuery(
+            tableClient,
+            "SELECT COUNT(*) AS cnt FROM `/Root/olapTable/.sys/primary_index_portion_stats` WHERE Activity = 1");
+        UNIT_ASSERT_VALUES_EQUAL(portions.size(), 1);
+        UNIT_ASSERT_C(GetUint64(portions[0].at("cnt")) >= 2, "Compaction did not produce multiple portions");
+        testHelper.CreateTier(DEFAULT_TIER_NAME);
+        testHelper.SetTiering(tablePath, DEFAULT_TIER_PATH, DEFAULT_COLUMN_NAME);
+
+        UNIT_ASSERT_C(controller->WaitForGroup(TDuration::Seconds(60)), "Bloom group was not published on tiering");
+        for (const ui32 size : controller->GetPublishedGroupSizes()) {
+            UNIT_ASSERT_VALUES_EQUAL(size, 2);
+        }
+
+        auto rows = ExecuteScanQuery(tableClient, "SELECT COUNT(*) AS cnt FROM `/Root/olapTable` WHERE "
+                                                  "uid = 'uid_300000010'");
+        UNIT_ASSERT_VALUES_EQUAL(rows.size(), 1);
+        UNIT_ASSERT_VALUES_EQUAL(GetUint64(rows[0].at("cnt")), 1);
+
+        const auto groupReads = controller->GetGroupReads();
+        const auto checkedPortions = controller->GetGroupCheckedPortions();
+        UNIT_ASSERT_C(!groupReads.empty(), "Scan did not read a packed Bloom group");
+        bool checkedTwoPortions = false;
+        for (const auto& [groupId, reads] : groupReads) {
+            UNIT_ASSERT_VALUES_EQUAL_C(reads, 1, "Group " << groupId << " was read more than once");
+            auto checked = checkedPortions.find(groupId);
+            UNIT_ASSERT_C(checked != checkedPortions.end(), "Group " << groupId << " was not checked");
+            checkedTwoPortions |= checked->second.size() == 2;
+        }
+        UNIT_ASSERT_C(checkedTwoPortions, "Scan did not check both filters in a group");
+    }
 }
 
 }   // namespace NKikimr::NKqp

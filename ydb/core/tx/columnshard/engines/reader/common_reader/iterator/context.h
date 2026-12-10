@@ -1,11 +1,15 @@
 #pragma once
 
+#include "packed_bloom_read.h"
+
+#include <ydb/core/tx/columnshard/blob.h>
 #include <ydb/core/tx/columnshard/engines/reader/abstract/read_context.h>
 #include <ydb/core/tx/columnshard/engines/reader/common/scan_memory_limiter.h>
 #include <ydb/core/tx/columnshard/engines/reader/common_reader/common/columns_set.h>
 #include <ydb/core/tx/columnshard/engines/reader/common_reader/constructor/read_metadata.h>
 #include <ydb/core/tx/columnshard/engines/scheme/versions/abstract_scheme.h>
 #include <ydb/core/tx/limiter/grouped_memory/usage/abstract.h>
+#include <ydb/core/wrappers/events/get_object_hedge.h>
 
 namespace NKikimr::NOlap::NReader::NCommon {
 
@@ -14,6 +18,10 @@ class IDataSource;
 
 class TSpecialReadContext {
 private:
+    TMutex PackedBloomMutex;
+    THashMap<TUnifiedBlobId, std::shared_ptr<TPackedBloomReadState>> PackedBloomReads;
+    std::shared_ptr<NWrappers::NExternalStorage::TGetObjectHedgeControl> GetObjectHedgeControl =
+        std::make_shared<NWrappers::NExternalStorage::TGetObjectHedgeControl>();
     YDB_READONLY_DEF(std::shared_ptr<TReadContext>, CommonContext);
     YDB_READONLY_DEF(std::shared_ptr<NGroupedMemoryManager::TProcessGuard>, ProcessMemoryGuard);
     YDB_READONLY_DEF(std::shared_ptr<NGroupedMemoryManager::TScopeGuard>, ProcessScopeGuard);
@@ -42,6 +50,19 @@ protected:
     std::shared_ptr<TColumnsSet> EmptyColumns = std::make_shared<TColumnsSet>();
 
 public:
+    const std::shared_ptr<NWrappers::NExternalStorage::TGetObjectHedgeControl>& GetGetObjectHedgeControl() const {
+        return GetObjectHedgeControl;
+    }
+
+    std::shared_ptr<TPackedBloomReadState> GetPackedBloomReadState(const TUnifiedBlobId& blobId) {
+        TGuard<TMutex> guard(PackedBloomMutex);
+        auto& state = PackedBloomReads[blobId];
+        if (!state) {
+            state = std::make_shared<TPackedBloomReadState>();
+        }
+        return state;
+    }
+
     std::shared_ptr<TFetchingScript> GetColumnsFetchingPlan(const IDataSource& source, const bool isFinalSyncPoint) {
         return DoGetColumnsFetchingPlan(source, isFinalSyncPoint);
     }

@@ -4,6 +4,7 @@
 #include <ydb/core/protos/base.pb.h>
 #include <ydb/core/tx/columnshard/blob.h>
 #include <ydb/core/tx/columnshard/blobs_action/counters/read.h>
+#include <ydb/core/wrappers/events/abstract.h>
 
 #include <ydb/library/conclusion/status.h>
 
@@ -181,6 +182,7 @@ private:
     THashMap<TBlobRange, TErrorStatus> Fails;
     THashMap<TBlobRange, std::vector<TBlobRange>> Groups;
     std::shared_ptr<NBlobOperations::TReadCounters> Counters;
+    NWrappers::NExternalStorage::IRequestContext::TPtr RequestContext;
     bool Started = false;
     bool DataExtracted = false;
     YDB_ACCESSOR(bool, IsBackgroundProcess, true);
@@ -199,6 +201,14 @@ protected:
     virtual THashMap<TBlobRange, std::vector<TBlobRange>> GroupBlobsForOptimization(std::vector<TBlobRange>&& ranges) const = 0;
 
 public:
+    void SetRequestContext(NWrappers::NExternalStorage::IRequestContext::TPtr context) {
+        RequestContext = std::move(context);
+    }
+
+    const NWrappers::NExternalStorage::IRequestContext::TPtr& GetRequestContext() const {
+        return RequestContext;
+    }
+
     void RetryRead(const TBlobRange& range) {
         DoRetryRead(range);
     }
@@ -228,6 +238,9 @@ public:
     void Merge(const std::shared_ptr<IBlobsReadingAction>& action) {
         YDB_LOG_VERIFY(action);
         YDB_LOG_VERIFY(!Started);
+        if (!RequestContext) {
+            RequestContext = action->RequestContext;
+        }
         for (auto&& i : action->RangesForResult) {
             RangesForResult.emplace(i.first, i.second);
             auto it = RangesForRead.find(i.first);

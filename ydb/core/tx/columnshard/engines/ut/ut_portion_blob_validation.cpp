@@ -45,7 +45,7 @@ ISnapshotSchema::TPtr MakeSchemaWithBlobBloom() {
     *proto.AddIndexes() = NIndexes::TIndexMetaContainer(
         std::make_shared<NIndexes::TBloomIndexMeta>(BloomIndexId, "bloom_value", IStoragesManager::DefaultStorageId, false, ValueColumnId,
             bloomRequest, NIndexes::TReadDataExtractorContainer(std::make_shared<NIndexes::TDefaultDataExtractor>()),
-            NIndexes::IBitsStorageConstructor::GetDefault()))
+            NIndexes::IBitsStorageConstructor::GetDefault(), 0))
                               .SerializeToProto();
 
     auto indexInfoOpt = TIndexInfo::BuildFromProto(1, proto, storages, cache);

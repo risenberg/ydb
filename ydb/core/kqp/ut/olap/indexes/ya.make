@@ -29,6 +29,10 @@ PEERDIR(
     ydb/core/kqp/ut/olap/combinatory
 )
 
+IF (OS_LINUX)
+    LINKER_SCRIPT(${ARCADIA_ROOT}/ydb/apps/ydbd/strip_debug.ld)
+ENDIF()
+
 YQL_LAST_ABI_VERSION()
 
 

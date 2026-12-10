@@ -46,6 +46,10 @@ public:
 
     void Stop();
 
+    bool IsStopped() const {
+        return StopFlag->Val() != 0;
+    }
+
     class TGuard {
     private:
         const TString ProcessId;
@@ -79,6 +83,30 @@ public:
         const std::shared_ptr<const TPortionInfo>& portion, const ELockCategory lockCategory, const THashSet<TString>& excludedLocks = {}) const;
     std::optional<TString> IsLocked(
         const TGranuleMeta& granule, const ELockCategory lockCategory, const THashSet<TString>& excludedLocks = {}) const;
+};
+
+class TLockLease {
+private:
+    std::shared_ptr<TManager> Manager;
+    std::shared_ptr<TManager::TGuard> Guard;
+
+public:
+    TLockLease(const std::shared_ptr<TManager>& manager, const std::shared_ptr<TManager::TGuard>& guard)
+        : Manager(manager)
+        , Guard(guard)
+    {
+    }
+
+    TLockLease(TLockLease&&) = default;
+    TLockLease& operator=(TLockLease&&) = delete;
+    TLockLease(const TLockLease&) = delete;
+    TLockLease& operator=(const TLockLease&) = delete;
+
+    ~TLockLease() {
+        if (Guard && !Manager->IsStopped()) {
+            Guard->Release(*Manager);
+        }
+    }
 };
 
 }   // namespace NKikimr::NOlap::NDataLocks

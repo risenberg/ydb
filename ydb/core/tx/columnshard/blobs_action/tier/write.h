@@ -40,6 +40,7 @@ public:
     }
 
     virtual TUnifiedBlobId AllocateNextBlobId(const TString& data) override;
+    virtual TUnifiedBlobId AllocateNextIndexGroupBlobId(const TString& data) override;
 
     TWriteAction(const TString& storageId, const NWrappers::NExternalStorage::IExternalStorageOperator::TPtr& storageOperator,
         const ui64 tabletId, const ui32 generation, const ui32 step, const std::shared_ptr<TGCInfo>& gcInfo)

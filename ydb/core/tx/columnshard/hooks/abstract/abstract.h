@@ -207,6 +207,15 @@ public:
 
     virtual bool CheckPortionsToMergeOnCompaction(const ui64 memoryAfterAdd, const ui32 currentSubsetsCount);
 
+    virtual void OnPackedBloomGroupPublished(const ui32 /*portionsCount*/) {
+    }
+
+    virtual void OnPackedBloomGroupReadStarted(const TString& /*groupId*/) {
+    }
+
+    virtual void OnPackedBloomFilterChecked(const TString& /*groupId*/, const ui64 /*portionId*/) {
+    }
+
     virtual void OnRequestTracingChanges(
         const std::set<NOlap::TSnapshot>& /*snapshotsToSave*/, const std::set<NOlap::TSnapshot>& /*snapshotsToRemove*/) {
     }

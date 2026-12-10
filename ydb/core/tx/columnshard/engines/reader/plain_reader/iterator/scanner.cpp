@@ -142,6 +142,7 @@ TScanHead::TScanHead(std::unique_ptr<NCommon::ISourcesConstructor>&& sources, co
         BorderPoints[source->GetFinish()].AddFinish(source);
         YDB_LOG_VERIFY(NotStartedSources.emplace(source->GetSourceIdx(), std::move(lease)).second);
     }
+    Context->GetGetObjectHedgeControl()->SetPortionsCount(NotStartedSources.size());
 }
 
 TConclusion<bool> TScanHead::BuildNextInterval() {
@@ -222,6 +223,7 @@ void TScanHead::StartIntervalSources(TFetchingInterval& interval) {
 
 void TScanHead::OnSourceReady(std::unique_ptr<NCommon::TDataSourceLease> lease) {
     const ui32 sourceIdx = lease->GetSource().GetSourceIdx();
+    Context->GetGetObjectHedgeControl()->OnPortionReady();
     lease.reset();
     std::vector<ui32> intervalIdxs;
     if (auto it = WaitingIntervals.find(sourceIdx); it != WaitingIntervals.end()) {

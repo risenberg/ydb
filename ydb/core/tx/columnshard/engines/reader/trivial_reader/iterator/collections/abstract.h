@@ -78,12 +78,7 @@ public:
         return DoIsFinished();
     }
 
-    void OnSourceFinished(const NCommon::IDataSource& source) {
-        DoOnSourceFinished(source);
-        if (!source.IsInFlightReleased()) {
-            SourcesInFlightCount.Dec();
-        }
-    }
+    void OnSourceFinished(const NCommon::IDataSource& source);
 
     void ReleaseInFlight(NCommon::IDataSource& source) {
         source.SetInFlightReleased();

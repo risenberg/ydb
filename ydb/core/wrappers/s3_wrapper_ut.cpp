@@ -1,20 +1,26 @@
-#include "s3_storage_config.h"
 #include "fake_storage.h"
+#include "s3_storage_config.h"
 
-#include <ydb/library/services/services.pb.h>
+#include "events/get_object_hedge.h"
+
 #include <ydb/core/testlib/basics/appdata.h>
 #include <ydb/core/testlib/basics/runtime.h>
-#include <ydb/core/wrappers/ut_helpers/s3_mock.h>
 #include <ydb/core/wrappers/s3_wrapper.h>
-#include <ydb/library/aws_init/aws.h>
+#include <ydb/core/wrappers/ut_helpers/s3_mock.h>
 
 #include <ydb/library/actors/core/log.h>
+#include <ydb/library/aws_init/aws.h>
+#include <ydb/library/services/services.pb.h>
+
 #include <library/cpp/digest/md5/md5.h>
 #include <library/cpp/testing/hook/hook.h>
 #include <library/cpp/testing/unittest/registar.h>
-
 #include <util/generic/hash_set.h>
 #include <util/string/printf.h>
+
+#include <atomic>
+#include <future>
+#include <thread>
 
 using namespace NActors;
 using namespace NKikimr;
@@ -31,7 +37,7 @@ Y_TEST_HOOK_AFTER_RUN(ShutdownAwsAPI) {
     NKikimr::ShutdownAwsAPI();
 }
 
-}
+}   // namespace
 
 class TS3MockTest: public NUnitTest::TTestBase {
     using TS3Mock = NWrappers::NTestHelpers::TS3Mock;
@@ -63,8 +69,8 @@ public:
             }
             if (method == "GET" && path.EndsWith("/missing-bucket")) {
                 const TString body = "<Error><Code>NoSuchBucket</Code><Message>The bucket does not exist</Message></Error>";
-                return Sprintf("HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\nContent-Length: %zu\r\n\r\n%s",
-                    body.size(), body.c_str());
+                return Sprintf(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\nContent-Length: %zu\r\n\r\n%s", body.size(), body.c_str());
             }
             return {};
         };
@@ -74,7 +80,8 @@ public:
         Runtime = MakeHolder<TTestBasicRuntime>();
         Runtime->Initialize(TAppPrepare().Unwrap());
         Runtime->SetLogPriority(NKikimrServices::S3_WRAPPER, NLog::PRI_DEBUG);
-        NWrappers::IExternalStorageConfig::TPtr config = std::make_shared<NExternalStorage::TS3ExternalStorageConfig>(Aws::Auth::AWSCredentials(), MakeClientConfig(*Port), "TEST", nullptr);
+        NWrappers::IExternalStorageConfig::TPtr config =
+            std::make_shared<NExternalStorage::TS3ExternalStorageConfig>(Aws::Auth::AWSCredentials(), MakeClientConfig(*Port), "TEST", nullptr);
         Wrapper = Runtime->Register(NWrappers::CreateStorageWrapper(config->ConstructStorageOperator()));
     }
 
@@ -108,13 +115,12 @@ private:
     TActorId Wrapper;
     TMaybe<TActorId> Edge;
 
-}; // TS3MockTest
+};   // TS3MockTest
 
 class TS3WrapperTests: public TS3MockTest {
     auto PutObject(const TString& key, TString&& body) {
         auto request = PutObjectRequest().WithBucket("").WithKey(key);
-        auto response = Send<NExternalStorage::TEvPutObjectResponse>(
-            new NExternalStorage::TEvPutObjectRequest(request, std::move(body)));
+        auto response = Send<NExternalStorage::TEvPutObjectResponse>(new NExternalStorage::TEvPutObjectRequest(request, std::move(body)));
 
         UNIT_ASSERT(response->Get());
         return response->Get()->Result;
@@ -122,20 +128,15 @@ class TS3WrapperTests: public TS3MockTest {
 
     auto HeadObject(const TString& key) {
         auto request = HeadObjectRequest().WithBucket("").WithKey(key);
-        auto response = Send<NExternalStorage::TEvHeadObjectResponse>(
-            new NExternalStorage::TEvHeadObjectRequest(request));
+        auto response = Send<NExternalStorage::TEvHeadObjectResponse>(new NExternalStorage::TEvHeadObjectRequest(request));
 
         UNIT_ASSERT(response->Get());
         return response->Get()->Result;
     }
 
     auto GetObject(const TString& key, ui64 bodySize) {
-        auto request = GetObjectRequest()
-            .WithBucket("")
-            .WithKey(key)
-            .WithRange(Sprintf("bytes=0-%" PRIu64, bodySize - 1));
-        auto response = Send<NExternalStorage::TEvGetObjectResponse>(
-            new NExternalStorage::TEvGetObjectRequest(request));
+        auto request = GetObjectRequest().WithBucket("").WithKey(key).WithRange(Sprintf("bytes=0-%" PRIu64, bodySize - 1));
+        auto response = Send<NExternalStorage::TEvGetObjectResponse>(new NExternalStorage::TEvGetObjectRequest(request));
 
         UNIT_ASSERT(response->Get());
         return std::make_pair(response->Get()->Result, response->Get()->Body);
@@ -143,19 +144,16 @@ class TS3WrapperTests: public TS3MockTest {
 
     auto ListObjects(const TString& prefix) {
         auto request = ListObjectsRequest().WithBucket("").WithPrefix(prefix);
-        auto response = Send<NExternalStorage::TEvListObjectsResponse>(
-            new NExternalStorage::TEvListObjectsRequest(request));
+        auto response = Send<NExternalStorage::TEvListObjectsResponse>(new NExternalStorage::TEvListObjectsRequest(request));
 
         UNIT_ASSERT(response->Get());
         return response->Get()->Result;
     }
 
     auto DeleteObjects(const TString& firstKey, const TString& secondKey) {
-        auto request = DeleteObjectsRequest().WithBucket("").WithDelete(Aws::S3::Model::Delete()
-            .AddObjects(ObjectIdentifier().WithKey(firstKey))
-            .AddObjects(ObjectIdentifier().WithKey(secondKey)));
-        auto response = Send<NExternalStorage::TEvDeleteObjectsResponse>(
-            new NExternalStorage::TEvDeleteObjectsRequest(request));
+        auto request = DeleteObjectsRequest().WithBucket("").WithDelete(
+            Aws::S3::Model::Delete().AddObjects(ObjectIdentifier().WithKey(firstKey)).AddObjects(ObjectIdentifier().WithKey(secondKey)));
+        auto response = Send<NExternalStorage::TEvDeleteObjectsResponse>(new NExternalStorage::TEvDeleteObjectsRequest(request));
 
         UNIT_ASSERT(response->Get());
         return response->Get()->Result;
@@ -197,61 +195,48 @@ class TS3WrapperTests: public TS3MockTest {
 
     auto CreateMultipartUpload(const TString& key) {
         auto request = CreateMultipartUploadRequest().WithBucket("").WithKey(key);
-        auto response = Send<NExternalStorage::TEvCreateMultipartUploadResponse>(
-            new NExternalStorage::TEvCreateMultipartUploadRequest(request));
+        auto response = Send<NExternalStorage::TEvCreateMultipartUploadResponse>(new NExternalStorage::TEvCreateMultipartUploadRequest(request));
 
         UNIT_ASSERT(response->Get());
         return response->Get()->Result;
     }
 
     auto CompleteMultipartUpload(const TString& key, const TString& uploadId, const TVector<CompletedPart>& parts) {
-        auto request = CompleteMultipartUploadRequest()
-            .WithBucket("")
-            .WithKey(key)
-            .WithUploadId(uploadId)
-            .WithMultipartUpload(CompletedMultipartUpload().WithParts(parts));
-        auto response = Send<NExternalStorage::TEvCompleteMultipartUploadResponse>(
-            new NExternalStorage::TEvCompleteMultipartUploadRequest(request));
+        auto request = CompleteMultipartUploadRequest().WithBucket("").WithKey(key).WithUploadId(uploadId).WithMultipartUpload(
+            CompletedMultipartUpload().WithParts(parts));
+        auto response =
+            Send<NExternalStorage::TEvCompleteMultipartUploadResponse>(new NExternalStorage::TEvCompleteMultipartUploadRequest(request));
 
         UNIT_ASSERT(response->Get());
         return response->Get()->Result;
     }
 
     auto AbortMultipartUpload(const TString& key, const TString& uploadId) {
-        auto request = AbortMultipartUploadRequest()
-            .WithBucket("")
-            .WithKey(key)
-            .WithUploadId(uploadId);
-        auto response = Send<NExternalStorage::TEvAbortMultipartUploadResponse>(
-            new NExternalStorage::TEvAbortMultipartUploadRequest(request));
+        auto request = AbortMultipartUploadRequest().WithBucket("").WithKey(key).WithUploadId(uploadId);
+        auto response = Send<NExternalStorage::TEvAbortMultipartUploadResponse>(new NExternalStorage::TEvAbortMultipartUploadRequest(request));
 
         UNIT_ASSERT(response->Get());
         return response->Get()->Result;
     }
 
     auto UploadPart(const TString& key, const TString& uploadId, int partNumber, TString&& body) {
-        auto request = UploadPartRequest()
-            .WithBucket("")
-            .WithKey(key)
-            .WithUploadId(uploadId)
-            .WithPartNumber(partNumber);
-        auto response = Send<NExternalStorage::TEvUploadPartResponse>(
-            new NExternalStorage::TEvUploadPartRequest(request, std::move(body)));
+        auto request = UploadPartRequest().WithBucket("").WithKey(key).WithUploadId(uploadId).WithPartNumber(partNumber);
+        auto response = Send<NExternalStorage::TEvUploadPartResponse>(new NExternalStorage::TEvUploadPartRequest(request, std::move(body)));
 
         UNIT_ASSERT(response->Get());
         return response->Get()->Result;
     }
 
-    auto UploadPartCopy(const TString& sourceBucket, const TString& copySource, const TString& key, const TString& uploadId, int partNumber, int fromBytes, int toBytes) {
+    auto UploadPartCopy(const TString& sourceBucket, const TString& copySource, const TString& key, const TString& uploadId, int partNumber,
+        int fromBytes, int toBytes) {
         auto request = UploadPartCopyRequest()
-            .WithBucket("")
-            .WithCopySource(TString("/") + sourceBucket + "/" + copySource)
-            .WithKey(key)
-            .WithCopySourceRange(TString("bytes=") + ToString(fromBytes) + "-" + ToString(toBytes))
-            .WithUploadId(uploadId)
-            .WithPartNumber(partNumber);
-        auto response = Send<NExternalStorage::TEvUploadPartCopyResponse>(
-            new NExternalStorage::TEvUploadPartCopyRequest(request));
+                           .WithBucket("")
+                           .WithCopySource(TString("/") + sourceBucket + "/" + copySource)
+                           .WithKey(key)
+                           .WithCopySourceRange(TString("bytes=") + ToString(fromBytes) + "-" + ToString(toBytes))
+                           .WithUploadId(uploadId)
+                           .WithPartNumber(partNumber);
+        auto response = Send<NExternalStorage::TEvUploadPartCopyResponse>(new NExternalStorage::TEvUploadPartCopyRequest(request));
 
         UNIT_ASSERT(response->Get());
         return response->Get()->Result;
@@ -300,7 +285,7 @@ public:
     }
 
     void RejectsInvalidRangeResponseLength() {
-        for (const char *key : {"short-range", "oversized-range"}) {
+        for (const char* key : { "short-range", "oversized-range" }) {
             auto [result, body] = GetObject(key, 4);
             UNIT_ASSERT_C(!result.IsSuccess(), key);
             UNIT_ASSERT_VALUES_EQUAL(TString(result.GetError().GetExceptionName()), "InvalidRangeResponse");
@@ -383,9 +368,10 @@ public:
     }
 
     void CompleteUnknownUpload() {
-        auto result = CompleteMultipartUpload("key", "uploadId", {
-            CompletedPart().WithPartNumber(1).WithETag("ETag"),
-        });
+        auto result = CompleteMultipartUpload("key", "uploadId",
+            {
+                CompletedPart().WithPartNumber(1).WithETag("ETag"),
+            });
         UNIT_ASSERT(!result.IsSuccess());
     }
 
@@ -446,7 +432,7 @@ private:
     UNIT_TEST(CopyPartUpload);
     UNIT_TEST_SUITE_END();
 
-}; // TS3WrapperTests
+};   // TS3WrapperTests
 
 UNIT_TEST_SUITE_REGISTRATION(TS3WrapperTests);
 
@@ -454,12 +440,11 @@ UNIT_TEST_SUITE_REGISTRATION(TS3WrapperTests);
 Y_UNIT_TEST_SUITE(TFakeS3BucketTests) {
     Y_UNIT_TEST(ListObjectsPagination) {
         NExternalStorage::TFakeBucketStorage bucket;
-        for (const char* key : {"other", "packs/a", "packs/b", "packs/c", "packs2/d"}) {
+        for (const char* key : { "other", "packs/a", "packs/b", "packs/c", "packs2/d" }) {
             bucket.PutObject(key, "x");
         }
 
-        auto expectPage = [&](TStringBuf prefix, TStringBuf marker, int limit,
-                std::initializer_list<TStringBuf> expected, bool truncated) {
+        auto expectPage = [&](TStringBuf prefix, TStringBuf marker, int limit, std::initializer_list<TStringBuf> expected, bool truncated) {
             const auto page = bucket.ListObjects(prefix, marker, limit);
             UNIT_ASSERT_VALUES_EQUAL(page.GetContents().size(), expected.size());
             auto object = page.GetContents().begin();
@@ -477,15 +462,69 @@ Y_UNIT_TEST_SUITE(TFakeS3BucketTests) {
             return TString(page.GetNextMarker());
         };
 
-        auto first = expectPage("packs/", {}, 1, {"packs/a"}, true);
-        auto second = expectPage("packs/", first, 1, {"packs/b"}, true);
-        expectPage("packs/", second, 1, {"packs/c"}, false);
-        first = expectPage("packs/", {}, 2, {"packs/a", "packs/b"}, true);
-        expectPage("packs/", first, 2, {"packs/c"}, false);
-        expectPage("packs/", {}, 3, {"packs/a", "packs/b", "packs/c"}, false);
-        expectPage("packs/", "packs/az", 2, {"packs/b", "packs/c"}, false);
+        auto first = expectPage("packs/", {}, 1, { "packs/a" }, true);
+        auto second = expectPage("packs/", first, 1, { "packs/b" }, true);
+        expectPage("packs/", second, 1, { "packs/c" }, false);
+        first = expectPage("packs/", {}, 2, { "packs/a", "packs/b" }, true);
+        expectPage("packs/", first, 2, { "packs/c" }, false);
+        expectPage("packs/", {}, 3, { "packs/a", "packs/b", "packs/c" }, false);
+        expectPage("packs/", "packs/az", 2, { "packs/b", "packs/c" }, false);
         expectPage("packs/", "packs2/d", 2, {}, false);
         expectPage("absent/", {}, 1, {}, false);
     }
 }
 #endif
+
+Y_UNIT_TEST_SUITE(TGetObjectHedgeControlTests) {
+    Y_UNIT_TEST(StartsAfterNinetyFivePercentOfPortions) {
+        NExternalStorage::TGetObjectHedgeControl control;
+        control.SetPortionsCount(100);
+        for (size_t i = 0; i < 95; ++i) {
+            control.RecordGetObjectDuration(i < 91 ? std::chrono::milliseconds(10) : std::chrono::seconds(10));
+        }
+
+        std::promise<void> hedgeStarted;
+        auto hedgeFuture = hedgeStarted.get_future();
+        control.RegisterGetObjectHedge(std::chrono::steady_clock::now() - std::chrono::seconds(1), [&] {
+            hedgeStarted.set_value();
+        });
+        for (size_t i = 0; i < 94; ++i) {
+            control.OnPortionReady();
+        }
+        UNIT_ASSERT(hedgeFuture.wait_for(std::chrono::seconds(1)) == std::future_status::timeout);
+        control.OnPortionReady();
+        UNIT_ASSERT(hedgeFuture.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    }
+
+    Y_UNIT_TEST(StartsAfterFirstCompletedGetWhenPortionThresholdWasReached) {
+        NExternalStorage::TGetObjectHedgeControl control;
+        control.SetPortionsCount(100);
+        std::promise<void> hedgeStarted;
+        auto hedgeFuture = hedgeStarted.get_future();
+        control.RegisterGetObjectHedge(std::chrono::steady_clock::now() - std::chrono::seconds(1), [&] {
+            hedgeStarted.set_value();
+        });
+        for (size_t i = 0; i < 95; ++i) {
+            control.OnPortionReady();
+        }
+        UNIT_ASSERT(hedgeFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
+        control.RecordGetObjectDuration(std::chrono::milliseconds(10));
+        UNIT_ASSERT(hedgeFuture.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    }
+
+    Y_UNIT_TEST(WaitsForPortionCountBeforeHedging) {
+        NExternalStorage::TGetObjectHedgeControl control;
+        std::promise<void> hedgeStarted;
+        auto hedgeFuture = hedgeStarted.get_future();
+        control.RegisterGetObjectHedge(std::chrono::steady_clock::now() - std::chrono::seconds(1), [&] {
+            hedgeStarted.set_value();
+        });
+        control.RecordGetObjectDuration(std::chrono::milliseconds(10));
+        UNIT_ASSERT(hedgeFuture.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+        control.SetPortionsCount(100);
+        for (size_t i = 0; i < 95; ++i) {
+            control.OnPortionReady();
+        }
+        UNIT_ASSERT(hedgeFuture.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    }
+}

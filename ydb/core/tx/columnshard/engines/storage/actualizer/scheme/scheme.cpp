@@ -114,6 +114,9 @@ void TSchemeActualizer::DoExtractTasks(
                     PortionsInFlight.emplace(portion->GetPortionId());
                     portionsToRemove.emplace(portion->GetPortionId());
                     break;
+                case TTieringProcessContext::EAddPortionResult::GROUP_TOO_LARGE:
+                    YDB_LOG_VERIFY(false);
+                    break;
             }
             if (limitExceeded) {
                 break;

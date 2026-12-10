@@ -17,12 +17,13 @@ void TTTLColumnEngineChanges::DoDebugString(TStringOutput& out) const {
 
 void TTTLColumnEngineChanges::DoStart(NColumnShard::TColumnShard& self) {
     Y_ABORT_UNLESS(PortionsToEvict.size() || GetPortionsToRemove().HasPortions());
-    self.GetIndexAs<TColumnEngineForLogs>().GetActualizationController()->StartActualization(RWAddress);
+    Reservations.clear();
+    self.GetIndexAs<TColumnEngineForLogs>().GetActualizationController()->StartActualization(RWAddress, GetPackedBloomGroupPortionsCount() > 1);
 }
 
 void TTTLColumnEngineChanges::DoOnFinish(NColumnShard::TColumnShard& self, TChangesFinishContext& /*context*/) {
     auto& engine = self.MutableIndexAs<TColumnEngineForLogs>();
-    engine.GetActualizationController()->FinishActualization(RWAddress);
+    engine.GetActualizationController()->FinishActualization(RWAddress, GetPackedBloomGroupPortionsCount() > 1);
     if (IsAborted()) {
         THashMap<TInternalPathId, THashSet<ui64>> restoreIndexAddresses;
         for (auto&& i : PortionsToEvict) {

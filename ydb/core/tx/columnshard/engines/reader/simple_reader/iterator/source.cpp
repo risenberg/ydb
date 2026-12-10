@@ -217,11 +217,19 @@ TConclusion<NCommon::TExecutionResult> TPortionDataSource::DoStartFetchImpl(
         i->Start(readActions, contextFetch);
     }
     if (readActions.IsEmpty()) {
+        std::vector<std::shared_ptr<NCommon::TPackedBloomReadState>> pendingPackedReads;
         for (auto&& i : fetchersExt) {
             NBlobOperations::NRead::TCompositeReadBlobs blobs;
             i->OnDataReceived(readActions, blobs);
             MutableStageData().AddFetcher(i);
             YDB_LOG_VERIFY(readActions.IsEmpty());
+            if (auto state = i->GetPendingPackedBloomRead()) {
+                pendingPackedReads.emplace_back(state);
+            }
+        }
+        if (!pendingPackedReads.empty()) {
+            return NCommon::TExecutionResult::Pending(
+                std::make_shared<NCommon::TPackedBloomWaitJob>(std::move(pendingPackedReads), GetExecutionContext().GetCursorStep()));
         }
         return NCommon::TExecutionResult::Done();
     }
@@ -312,8 +320,11 @@ TConclusion<std::vector<std::shared_ptr<NArrow::NSSA::IFetchLogic>>> TPortionDat
     std::vector<std::shared_ptr<NArrow::NSSA::IFetchLogic>> result;
     for (auto&& i : addresses) {
         auto indexMeta = GetSourceSchema()->GetIndexInfo().GetIndexVerified(i.first);
+        const auto& portionInfo = GetPortionAccessor().GetPortionInfo();
+        const auto packedMember =
+            GetContext()->GetReadMetadata()->FindPackedBloomGroup(portionInfo.GetPathId(), i.first, portionInfo.GetPortionId());
         result.emplace_back(std::make_shared<NIndexes::TIndexFetcherLogic>(
-            i.second, indexMeta.GetObjectPtrVerified(), GetContext()->GetCommonContext()->GetStoragesManager()));
+            i.second, indexMeta.GetObjectPtrVerified(), GetContext()->GetCommonContext()->GetStoragesManager(), packedMember));
     }
     return result;
 }
@@ -358,6 +369,12 @@ TConclusion<NArrow::TColumnFilter> TPortionDataSource::DoCheckIndex(
             NYDBTest::TControllers::GetColumnShardController()->OnIndexSelectProcessed(false);
             GetContext()->GetCommonContext()->GetCounters().OnDeniedByIndex(i.GetRecordsCount());
         }
+    }
+    const auto& portionInfo = GetPortionAccessor().GetPortionInfo();
+    if (const auto packedMember =
+            GetContext()->GetReadMetadata()->FindPackedBloomGroup(portionInfo.GetPathId(), meta->GetIndexId(), portionInfo.GetPortionId())) {
+        NYDBTest::TControllers::GetColumnShardController()->OnPackedBloomFilterChecked(
+            packedMember->BlobId.ToStringNew(), portionInfo.GetPortionId());
     }
     return filter.And(context.GetResources().GetFilter());
 }

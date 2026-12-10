@@ -83,6 +83,10 @@ public:
         return std::nullopt;
     }
 
+    virtual ui32 GetPackedGroupPortionsCount() const {
+        return 0;
+    }
+
     std::optional<ui64> CalcCategory(const NArrow::NAccessor::NSubColumns::TCanonicalSubColumnName& subColumnName) const;
 
     TConclusion<std::shared_ptr<IIndexHeader>> BuildHeader(const TChunkOriginalData& data) const {

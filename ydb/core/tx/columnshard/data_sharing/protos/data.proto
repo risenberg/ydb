@@ -26,6 +26,10 @@ message TIndexChunk {
     optional TMeta Meta = 4;
 }
 
+message TPackedBloomGroup {
+    repeated bytes Filters = 1;
+}
+
 message TPortionInfo {
     optional uint64 PathId = 1;
     optional uint64 PortionId = 2;

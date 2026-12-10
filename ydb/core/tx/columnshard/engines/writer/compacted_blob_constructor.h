@@ -14,6 +14,7 @@ private:
     TAutoPtr<NColumnShard::TEvPrivate::TEvWriteIndex> WriteIndexEv;
     TActorId DstActor;
     ui64 WriteVolume = 0;
+    void BuildPackedBloomGroups(NOlap::TColumnEngineChanges& changes);
 
 protected:
     void DoOnReadyResult(const NActors::TActorContext& ctx, const NColumnShard::TBlobPutResult::TPtr& putResult) override;

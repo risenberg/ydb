@@ -42,6 +42,10 @@ public:
         return BlobBatch.AllocateNextBlobId(data);
     }
 
+    virtual TUnifiedBlobId AllocateNextIndexGroupBlobId(const TString& data) override {
+        return BlobBatch.AllocateNextBlobId(data);
+    }
+
     TWriteAction(const TString& storageId, const std::shared_ptr<TBlobManager>& manager, const TActorId& tabletActorId)
         : TBase(storageId)
         , BlobBatch(manager->StartBlobBatch())

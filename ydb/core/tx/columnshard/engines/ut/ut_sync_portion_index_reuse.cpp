@@ -71,7 +71,7 @@ ISnapshotSchema::TPtr MakeTestSchema(const ui64 presetId, const TTestSchemaOptio
         *proto.AddIndexes() = NIndexes::TIndexMetaContainer(
             std::make_shared<NIndexes::TBloomIndexMeta>(BloomIndexId, "bloom_value", IStoragesManager::LocalMetadataStorageId, false,
                 ValueColumnId, bloomRequest, NIndexes::TReadDataExtractorContainer(std::make_shared<NIndexes::TDefaultDataExtractor>()),
-                NIndexes::IBitsStorageConstructor::GetDefault()))
+                NIndexes::IBitsStorageConstructor::GetDefault(), 0))
                                   .SerializeToProto();
     }
 

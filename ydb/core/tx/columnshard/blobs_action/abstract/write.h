@@ -43,6 +43,7 @@ protected:
     virtual void DoOnCompleteTxAfterWrite(NColumnShard::TColumnShard& self, const bool blobsWroteSuccessfully) = 0;
 
     virtual TUnifiedBlobId AllocateNextBlobId(const TString& data) = 0;
+    virtual TUnifiedBlobId AllocateNextIndexGroupBlobId(const TString& data) = 0;
 
 public:
     IBlobsWritingAction(const TString& storageId)
@@ -75,6 +76,7 @@ public:
     }
 
     TUnifiedBlobId AddDataForWrite(const TString& data, const std::optional<TUnifiedBlobId>& externalBlobId = {});
+    TUnifiedBlobId AddIndexGroupDataForWrite(const TString& data);
     void OnBlobWriteResult(const TUnifiedBlobId& blobId, const NKikimrProto::EReplyStatus status);
     void UpdateChannelApproximateFreeSpace(const TUnifiedBlobId& blobId, float approximateFreeSpaceShare);
 

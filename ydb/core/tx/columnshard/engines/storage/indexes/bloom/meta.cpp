@@ -134,6 +134,10 @@ bool TBloomIndexMeta::DoDeserializeFromProto(const NKikimrSchemeOp::TOlapIndexDe
     }
 
     Request = TRequestSettings::FromProtoFilter(bFilter);
+    PackedGroupPortionsCount = bFilter.GetPackedGroupPortionsCount();
+    if (PackedGroupPortionsCount == 1) {
+        return false;
+    }
 
     for (auto&& i : bFilter.GetColumnIds()) {
         AddColumnId(i);
@@ -150,6 +154,9 @@ void TBloomIndexMeta::DoSerializeToProto(NKikimrSchemeOp::TOlapIndexDescription&
     auto* filterProto = proto.MutableBloomFilter();
     TBase::SerializeToProtoImpl(*filterProto);
     Request.SerializeToProtoFilter(*filterProto);
+    if (PackedGroupPortionsCount) {
+        filterProto->SetPackedGroupPortionsCount(PackedGroupPortionsCount);
+    }
     for (auto&& i : GetColumnIds()) {
         filterProto->AddColumnIds(i);
     }

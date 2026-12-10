@@ -1,5 +1,9 @@
 UNITTEST_FOR(ydb/core/tx/columnshard/engines)
 
+IF (OS_LINUX)
+    LINKER_SCRIPT(${ARCADIA_ROOT}/ydb/apps/ydbd/strip_debug.ld)
+ENDIF()
+
 FORK_SUBTESTS()
 
 SPLIT_FACTOR(60)

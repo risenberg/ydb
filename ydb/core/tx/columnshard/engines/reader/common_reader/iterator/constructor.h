@@ -86,6 +86,29 @@ public:
     TConclusionStatus OnDataCollected(TFetchingResultContext& context) {
         return DoOnDataCollected(context);
     }
+
+    virtual std::shared_ptr<TPackedBloomReadState> GetPendingPackedBloomRead() const {
+        return nullptr;
+    }
+
+    virtual void OnReadError() {
+    }
+};
+
+class TPackedBloomWaitJob: public IAsyncJob {
+private:
+    const std::vector<std::shared_ptr<TPackedBloomReadState>> States;
+    const TFetchingScriptCursor Cursor;
+
+public:
+    TPackedBloomWaitJob(std::vector<std::shared_ptr<TPackedBloomReadState>>&& states, const TFetchingScriptCursor& cursor)
+        : States(std::move(states))
+        , Cursor(cursor)
+    {
+        YDB_LOG_VERIFY(!States.empty());
+    }
+
+    virtual void Start(std::unique_ptr<TDataSourceLease> sourceLease) override;
 };
 
 class TColumnsFetcherTask: public NBlobOperations::NRead::ITask, public NColumnShard::TMonitoringObjectsCounter<TColumnsFetcherTask> {

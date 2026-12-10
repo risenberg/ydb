@@ -23,6 +23,7 @@
 #include "data_sharing/source/events/control.h"
 #include "data_sharing/source/events/transfer.h"
 #include "engines/reader/transaction/scan_gate.h"
+#include "engines/storage/indexes/bloom/group_registry.h"
 #include "loading/deferred_portion_loader.h"
 #include "local_db_backup/events.h"
 #include "maintenance/cut_history/find_empty_history_intervals.h"
@@ -510,6 +511,7 @@ private:
     std::unique_ptr<TOperationsManager> OperationsManager;
     std::shared_ptr<NOlap::NDataSharing::TSessionsManager> SharingSessionsManager;
     std::shared_ptr<NOlap::IStoragesManager> StoragesManager;
+    std::shared_ptr<NOlap::NIndexes::TPackedBloomGroups> PackedBloomGroups = std::make_shared<NOlap::NIndexes::TPackedBloomGroups>();
     std::shared_ptr<NOlap::NBackground::TSessionsManager> BackgroundSessionsManager;
     std::shared_ptr<NOlap::NDataLocks::TManager> DataLocksManager;
     std::shared_ptr<TShardDataStats> DataStats;
@@ -733,6 +735,10 @@ public:
     const std::shared_ptr<NOlap::IStoragesManager>& GetStoragesManager() const {
         YDB_LOG_VERIFY(StoragesManager);
         return StoragesManager;
+    }
+
+    const std::shared_ptr<NOlap::NIndexes::TPackedBloomGroups>& GetPackedBloomGroups() const {
+        return PackedBloomGroups;
     }
 
     const std::shared_ptr<NOlap::NDataLocks::TManager>& GetDataLocksManager() const {

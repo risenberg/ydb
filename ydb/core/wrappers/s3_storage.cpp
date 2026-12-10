@@ -1,8 +1,11 @@
 #include "s3_storage.h"
 
+#include "events/get_object_hedge.h"
+
 #include <contrib/libs/aws-sdk-cpp/aws-cpp-sdk-core/include/aws/core/internal/AWSHttpResourceClient.h>
 #include <contrib/libs/aws-sdk-cpp/aws-cpp-sdk-core/include/aws/core/utils/stream/PreallocatedStreamBuf.h>
 #include <contrib/libs/aws-sdk-cpp/aws-cpp-sdk-core/include/aws/core/utils/stream/ResponseStream.h>
+#include <contrib/libs/aws-sdk-cpp/aws-cpp-sdk-core/include/aws/core/utils/threading/Executor.h>
 #include <contrib/libs/aws-sdk-cpp/aws-cpp-sdk-core/include/aws/core/Aws.h>
 #include <contrib/libs/aws-sdk-cpp/aws-cpp-sdk-core/include/aws/core/VersionConfig.h>
 
@@ -11,6 +14,7 @@
 #include <util/string/cast.h>
 
 #include <algorithm>
+#include <chrono>
 
 #ifndef KIKIMR_DISABLE_S3_OPS
 namespace NKikimr::NWrappers::NExternalStorage {
@@ -33,6 +37,17 @@ static const TString RequestsCountCounter = "RequestsCount";
 static const TString BytesWrittenCounter = "BytesWritten";
 static const TString BytesReadCounter = "BytesRead";
 static const TString LatencyCounter = "LatencyMs";
+
+std::shared_ptr<Aws::Utils::Threading::PooledThreadExecutor> GetHedgeExecutor(const size_t threads) {
+    static std::mutex mutex;
+    static THashMap<size_t, std::shared_ptr<Aws::Utils::Threading::PooledThreadExecutor>> pools;
+    std::lock_guard guard(mutex);
+    auto& pool = pools[threads];
+    if (!pool) {
+        pool = std::make_shared<Aws::Utils::Threading::PooledThreadExecutor>(threads);
+    }
+    return pool;
+}
 
 NMonitoring::IHistogramCollectorPtr GetLatencyCollector() {
     return NMonitoring::ExplicitHistogram({
@@ -252,7 +267,11 @@ public:
 
     const typename TEvRequest::TRequest& PrepareRequest(typename TEvRequest::TPtr& ev) override {
         auto& request = ev->Get()->Request;
+        PrepareCopyRequest(request);
+        return request;
+    }
 
+    void PrepareCopyRequest(typename TEvRequest::TRequest& request) {
         std::pair<ui64, ui64> range;
         Y_ABORT_UNLESS(request.RangeHasBeenSet() && TEvGetObjectResponse::TryParseRange(request.GetRange().c_str(), range));
         Range = range;
@@ -264,19 +283,24 @@ public:
                 MakeUnique<TOutputStreamBuf>("StreamContext", Buffer));
             }
         );
+    }
 
-        return request;
+    void RecordOutcome(const typename TEvResponse::TOutcome& outcome) const {
+        this->IncrementCounters(outcome);
+    }
+
+    bool HasCompleteBody(const typename TEvResponse::TOutcome& outcome) const {
+        return outcome.IsSuccess() &&
+               static_cast<std::streamoff>(outcome.GetResult().GetBody().tellp()) == static_cast<std::streamoff>(Buffer.size());
     }
 
     void Reply(const typename TEvRequest::TRequest& request, const typename TEvResponse::TOutcome& outcome) const {
-        if (outcome.IsSuccess()) {
+        if (outcome.IsSuccess() && !HasCompleteBody(outcome)) {
             const auto written = static_cast<std::streamoff>(outcome.GetResult().GetBody().tellp());
-            if (written != static_cast<std::streamoff>(Buffer.size())) {
-                const TString reason = TStringBuilder() << "Invalid S3 range response length. Expected " << Buffer.size()
-                    << " bytes, stream position " << written;
-                auto error = AWSError<S3Errors>(S3Errors::NETWORK_CONNECTION, "InvalidRangeResponse", reason.c_str(), true);
-                return TBase::Reply(request, typename TEvResponse::TOutcome(S3Error(std::move(error))));
-            }
+            const TString reason = TStringBuilder()
+                                   << "Invalid S3 range response length. Expected " << Buffer.size() << " bytes, stream position " << written;
+            auto error = AWSError<S3Errors>(S3Errors::NETWORK_CONNECTION, "InvalidRangeResponse", reason.c_str(), true);
+            return TBase::Reply(request, typename TEvResponse::TOutcome(S3Error(std::move(error))));
         }
         TBase::Reply(request, outcome);
     }
@@ -301,6 +325,57 @@ private:
     mutable TString Buffer;
 
 }; // TOutputStreamContext
+
+using TGetObjectContext = TOutputStreamContext<TEvGetObjectRequest, TEvGetObjectResponse>;
+
+class THedgedGetObjectRequest {
+public:
+    void SetLaunchHedge(std::function<void()> launchHedge) {
+        LaunchHedge = std::move(launchHedge);
+    }
+
+    bool StartHedge() {
+        {
+            std::lock_guard guard(Mutex);
+            if (Replied || PrimaryDone || HedgeStarted) {
+                return false;
+            }
+            HedgeStarted = true;
+        }
+        LaunchHedge();
+        return true;
+    }
+
+    void OnResponse(
+        const TGetObjectContext& context, const GetObjectRequest& request, const TEvGetObjectResponse::TOutcome& outcome, bool hedge) {
+        bool reply = false;
+        {
+            std::lock_guard guard(Mutex);
+            if (hedge) {
+                HedgeDone = true;
+            } else {
+                PrimaryDone = true;
+            }
+            if (!Replied && (context.HasCompleteBody(outcome) || (!HedgeStarted && !hedge) || (PrimaryDone && HedgeDone))) {
+                Replied = true;
+                reply = true;
+            }
+        }
+        if (reply) {
+            context.Reply(request, outcome);
+        } else {
+            context.RecordOutcome(outcome);
+        }
+    }
+
+private:
+    std::function<void()> LaunchHedge;
+    std::mutex Mutex;
+    bool PrimaryDone = false;
+    bool HedgeStarted = false;
+    bool HedgeDone = false;
+    bool Replied = false;
+};
 
 template <typename TEvRequest, typename TEvResponse>
 class TInputStreamContext: public TGenericContext<TEvRequest, TEvResponse> {
@@ -368,6 +443,14 @@ public:
 
 } // anonymous
 
+Aws::Client::ClientConfiguration TS3ExternalStorage::MakeHedgeConfig(const Aws::Client::ClientConfiguration& config) {
+    auto result = config;
+    const auto threads = static_cast<size_t>(config.maxConnections);
+    result.maxConnections = static_cast<decltype(result.maxConnections)>(threads);
+    result.executor = GetHedgeExecutor(threads);
+    return result;
+}
+
 NMonitoring::THistogramCounter* TS3ExternalStorage::TS3RequestCounters::GetLatency() const {
     if (auto* hist = LatencyHist.load(std::memory_order_acquire)) {
         return hist;
@@ -433,6 +516,9 @@ NMonitoring::TCounterForPtr* TS3ExternalStorage::TS3RequestCounters::GetSuccessR
 }
 
 TS3ExternalStorage::~TS3ExternalStorage() {
+    if (HedgeClient) {
+        HedgeClient->DisableRequestProcessing();
+    }
     if (Client) {
         Client->DisableRequestProcessing();
         std::unique_lock guard(RunningQueriesMutex);
@@ -441,8 +527,67 @@ TS3ExternalStorage::~TS3ExternalStorage() {
 }
 
 void TS3ExternalStorage::Execute(TEvGetObjectRequest::TPtr& ev) const {
-    Call<TEvGetObjectRequest, TEvGetObjectResponse, TOutputStreamContext>(
-        ev, &S3Client::GetObjectAsync);
+    auto hedgeControl = std::dynamic_pointer_cast<TGetObjectHedgeControl>(ev->Get()->GetRequestContext());
+    if (!HedgeGetObjects || !hedgeControl) {
+        Call<TEvGetObjectRequest, TEvGetObjectResponse, TOutputStreamContext>(ev, &S3Client::GetObjectAsync);
+        return;
+    }
+
+    ev->Get()->MutableRequest().WithBucket(Bucket);
+    auto counters = GetRequestCounters<TEvGetObjectRequest>();
+    auto* actorSystem = TlsActivationContext->ActorSystem();
+    auto primaryContext = std::make_shared<TGetObjectContext>(actorSystem, ev->Sender, hedgeControl, StorageClass, ReplyAdapter, counters);
+    auto hedgeRequest = std::make_shared<GetObjectRequest>(ev->Get()->GetRequest());
+    auto primaryRequest = std::make_shared<GetObjectRequest>(primaryContext->PrepareRequest(ev));
+
+    auto onResponse = [this](const std::shared_ptr<THedgedGetObjectRequest>& state, bool hedge, const GetObjectRequest& request,
+                          const TEvGetObjectResponse::TOutcome& outcome, const TGetObjectContext& context) {
+        Y_DEFER {
+            std::unique_lock guard(RunningQueriesMutex);
+            --RunningQueriesCount;
+            if (RunningQueriesCount == 0) {
+                RunningQueriesNotifier.notify_all();
+            }
+        };
+        state->OnResponse(context, request, outcome, hedge);
+    };
+
+    auto state = std::make_shared<THedgedGetObjectRequest>();
+    auto weakState = std::weak_ptr(state);
+    state->SetLaunchHedge([this, actorSystem, sender = ev->Sender, hedgeControl, counters, hedgeRequest, weakState, onResponse]() {
+        auto state = weakState.lock();
+        if (!state) {
+            return;
+        }
+        auto hedgeContext = std::make_shared<TGetObjectContext>(actorSystem, sender, hedgeControl, StorageClass, ReplyAdapter, counters);
+        hedgeContext->PrepareCopyRequest(*hedgeRequest);
+        auto callback = [state, onResponse, hedgeContext](const S3Client*, const GetObjectRequest& request,
+                            const TEvGetObjectResponse::TOutcome& outcome, const std::shared_ptr<const AsyncCallerContext>&) {
+            onResponse(state, true, request, outcome, *hedgeContext);
+        };
+        {
+            std::lock_guard guard(RunningQueriesMutex);
+            ++RunningQueriesCount;
+        }
+        HedgeClient->GetObjectAsync(*hedgeRequest, callback, hedgeContext);
+    });
+
+    auto runPrimary = [this, state, onResponse, primaryRequest, primaryContext, hedgeControl, weakState]() {
+        const auto startedAt = std::chrono::steady_clock::now();
+        hedgeControl->RegisterGetObjectHedge(startedAt, [weakState]() {
+            if (auto state = weakState.lock()) {
+                state->StartHedge();
+            }
+        });
+        auto outcome = Client->GetObject(*primaryRequest);
+        hedgeControl->RecordGetObjectDuration(std::chrono::steady_clock::now() - startedAt);
+        onResponse(state, false, *primaryRequest, outcome, *primaryContext);
+    };
+    {
+        std::lock_guard guard(RunningQueriesMutex);
+        ++RunningQueriesCount;
+    }
+    Config.executor->Submit(std::move(runPrimary));
 }
 
 void TS3ExternalStorage::Execute(TEvCheckObjectExistsRequest::TPtr& ev) const {

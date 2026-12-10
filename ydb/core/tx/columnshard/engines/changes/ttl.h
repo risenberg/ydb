@@ -1,6 +1,7 @@
 #pragma once
 #include "compaction.h"
 
+#include <ydb/core/tx/columnshard/data_locks/manager/manager.h>
 #include <ydb/core/tx/columnshard/engines/scheme/tier_info.h>
 #include <ydb/core/tx/columnshard/engines/storage/actualizer/common/address.h>
 
@@ -38,6 +39,7 @@ private:
         TPortionForEviction& info, NBlobOperations::NRead::TCompositeReadBlobs& srcBlobs, TConstructionContext& context) const;
 
     std::vector<TPortionForEviction> PortionsToEvict;
+    std::vector<std::unique_ptr<NDataLocks::TLockLease>> Reservations;
     const NActualizer::TRWAddress RWAddress;
 
 protected:
@@ -118,6 +120,10 @@ public:
         YDB_LOG_VERIFY(!info->HasRemoveSnapshot());
         PortionsToEvict.emplace_back(info, std::move(features));
         PortionsToAccess.emplace_back(info);
+    }
+
+    void AddReservation(std::unique_ptr<NDataLocks::TLockLease>&& reservation) {
+        Reservations.emplace_back(std::move(reservation));
     }
 
     std::vector<TPortionInfo::TConstPtr> GetPortionsInfo() const {

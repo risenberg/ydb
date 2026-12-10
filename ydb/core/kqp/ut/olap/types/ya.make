@@ -38,6 +38,10 @@ PEERDIR(
     yql/essentials/types/dynumber
 )
 
+IF (OS_LINUX)
+    LINKER_SCRIPT(${ARCADIA_ROOT}/ydb/apps/ydbd/strip_debug.ld)
+ENDIF()
+
 YQL_LAST_ABI_VERSION()
 
 GENERATE_ENUM_SERIALIZATION(column_type_test_enums.h)

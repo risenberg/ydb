@@ -602,6 +602,7 @@ message TRequestedBloomFilter {
     repeated string ColumnNames = 3;
     optional TIndexDataExtractor DataExtractor = 4;
     optional TSkipIndexBitSetStorage BitsStorage = 5;
+    optional uint32 PackedGroupPortionsCount = 6;
 }
 
 message TRequestedBloomNGrammFilter {
@@ -656,6 +657,7 @@ message TBloomFilter {
     repeated uint32 ColumnIds = 3;
     optional TIndexDataExtractor DataExtractor = 4;
     optional TSkipIndexBitSetStorage BitsStorage = 5;
+    optional uint32 PackedGroupPortionsCount = 6;
 }
 
 message TBloomNGrammFilter {

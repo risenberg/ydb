@@ -30,6 +30,10 @@ PEERDIR(
     ydb/core/wrappers
 )
 
+IF (OS_LINUX)
+    LINKER_SCRIPT(${ARCADIA_ROOT}/ydb/apps/ydbd/strip_debug.ld)
+ENDIF()
+
 YQL_LAST_ABI_VERSION()
 
 END()

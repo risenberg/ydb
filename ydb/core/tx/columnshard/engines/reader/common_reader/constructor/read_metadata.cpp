@@ -21,6 +21,7 @@ std::unique_ptr<TDataSourceLease> ISourcesConstructor::TryExtractNext(
 }
 
 TConclusionStatus TReadMetadata::Init(const NColumnShard::TColumnShard* owner, const TReadDescription& read, const EReaderClass readerClass) {
+    PackedBloomGroups = owner->GetPackedBloomGroups();
     SetPKRangesFilter(read.PKRangesFilter);
     InitShardingInfo(read.GetTableMetadataAccessor());
     TxId = read.TxId;

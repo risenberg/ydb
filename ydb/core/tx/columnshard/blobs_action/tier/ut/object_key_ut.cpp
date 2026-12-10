@@ -66,6 +66,24 @@ Y_UNIT_TEST_SUITE(TierObjectKey) {
         UNIT_ASSERT_VALUES_EQUAL(parsed, blob);
     }
 
+    Y_UNIT_TEST(IndexGroupKeysHaveSeparatePrefix) {
+        for (const TString& prefix : { TString(), TString("archive") }) {
+            const auto keys = MakeObjectKey(prefix);
+            const auto blob = MakeBlobId(TObjectKey::IndexGroupLayoutChannel);
+            const TString key = keys.Make(blob);
+            const TString expectedPrefix = prefix.empty() ? "index_groups/" : prefix + "/index_groups/";
+            UNIT_ASSERT_C(key.StartsWith(expectedPrefix), key);
+
+            TLogoBlobID parsed;
+            TString error;
+            UNIT_ASSERT_C(keys.Parse(key, parsed, error), error);
+            UNIT_ASSERT_VALUES_EQUAL(parsed, blob);
+            const auto existingBlob = MakeBlobId(TObjectKey::TreeLayoutChannel);
+            UNIT_ASSERT_C(keys.Parse(keys.Make(existingBlob), parsed, error), error);
+            UNIT_ASSERT_VALUES_EQUAL(parsed, existingBlob);
+        }
+    }
+
     Y_UNIT_TEST(PrefixIsKeptVerbatim) {
         const auto blob = MakeBlobId(TObjectKey::TreeLayoutChannel);
         UNIT_ASSERT_VALUES_EQUAL(MakeObjectKey("archive/").Make(blob), "archive//" + MakeObjectKey().Make(blob));

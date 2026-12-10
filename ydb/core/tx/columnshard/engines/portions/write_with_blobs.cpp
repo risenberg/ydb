@@ -5,6 +5,27 @@
 
 namespace NKikimr::NOlap {
 
+TString TWritePortionInfoWithBlobsResult::GetIndexChunkDataVerified(const TChunkAddress& address) const {
+    YDB_LOG_VERIFY(PortionConstructor);
+    for (const auto& index : PortionConstructor->GetIndexes()) {
+        if (index.GetAddress() != address) {
+            continue;
+        }
+        if (index.HasBlobData()) {
+            return index.GetBlobDataVerified();
+        }
+        for (const auto& blob : Blobs) {
+            for (const auto& chunkAddress : blob.GetChunks()) {
+                if (chunkAddress == address) {
+                    return blob.GetResultBlob().substr(index.GetBlobRangeVerified().Offset, index.GetBlobRangeVerified().Size);
+                }
+            }
+        }
+    }
+    YDB_LOG_VERIFY(false);
+    return "";
+}
+
 void TWritePortionInfoWithBlobsConstructor::TBlobInfo::AddChunk(
     TWritePortionInfoWithBlobsConstructor& owner, const std::shared_ptr<IPortionDataChunk>& chunk) {
     YDB_LOG_VERIFY(chunk);

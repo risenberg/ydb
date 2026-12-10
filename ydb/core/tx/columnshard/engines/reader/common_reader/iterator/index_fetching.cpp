@@ -1,5 +1,7 @@
 #include "index_fetching.h"
 
+#include <ydb/core/tx/columnshard/hooks/abstract/abstract.h>
+
 namespace NKikimr::NOlap::NIndexes {
 
 namespace {
@@ -17,8 +19,25 @@ TString GetStorageIdForIndexChunk(
 void TIndexFetcherLogic::DoStart(TReadActionsCollection& nextRead, NReader::NCommon::TFetchingResultContext& context) {
     TBlobsAction blobsAction(StoragesManager, NBlobOperations::EConsumer::SCAN);
     auto& source = context.GetSource();
+    GetObjectHedgeControl = source.GetContext()->GetGetObjectHedgeControl();
     const auto& portionAccessor = source.GetPortionAccessor();
     auto indexChunks = portionAccessor.GetIndexChunksPointers(IndexMeta->GetIndexId());
+    if (PackedMember) {
+        YDB_LOG_VERIFY(indexChunks.size() == 1);
+        PackedRange.emplace(PackedMember->BlobId, 0, PackedMember->BlobId.BlobSize());
+        PackedStorageId = GetStorageIdForIndexChunk(source, IndexMeta, PackedRange);
+        PackedRecordsCount = indexChunks.front()->GetRecordsCount();
+        PackedReadState = source.GetContext()->GetPackedBloomReadState(PackedRange->BlobId);
+        PackedReadStarted = PackedReadState->TryStartRead();
+        if (PackedReadStarted) {
+            auto reading = blobsAction.GetReading(PackedStorageId);
+            reading->SetRequestContext(GetObjectHedgeControl);
+            reading->AddRange(*PackedRange);
+            nextRead.Add(reading);
+            NYDBTest::TControllers::GetColumnShardController()->OnPackedBloomGroupReadStarted(PackedRange->BlobId.ToStringNew());
+        }
+        return;
+    }
     for (auto&& i : indexChunks) {
         if (i->HasBlobData()) {
             TChunkOriginalData originalData(i->GetBlobDataVerified());
@@ -49,6 +68,7 @@ void TIndexFetcherLogic::DoStart(TReadActionsCollection& nextRead, NReader::NCom
             continue;
         }
         std::shared_ptr<IBlobsReadingAction> reading = blobsAction.GetReading(storageId);
+        reading->SetRequestContext(GetObjectHedgeControl);
         for (auto&& i : ranges) {
             reading->AddRange(i);
         }
@@ -57,6 +77,13 @@ void TIndexFetcherLogic::DoStart(TReadActionsCollection& nextRead, NReader::NCom
 }
 
 void TIndexFetcherLogic::DoOnDataReceived(TReadActionsCollection& nextRead, NBlobOperations::NRead::TCompositeReadBlobs& blobs) {
+    if (PackedReadState) {
+        if (PackedReadStarted) {
+            auto guard = blobs.BuildGuard();
+            PackedReadState->Publish(guard.ExtractVerified(PackedStorageId, *PackedRange));
+        }
+        return;
+    }
     if (blobs.IsEmpty()) {
         return;
     }
@@ -79,6 +106,7 @@ void TIndexFetcherLogic::DoOnDataReceived(TReadActionsCollection& nextRead, NBlo
             continue;
         }
         auto reading = blobsAction.GetReading(storageId);
+        reading->SetRequestContext(GetObjectHedgeControl);
         for (auto&& i : ranges) {
             reading->AddRange(i);
         }
@@ -87,6 +115,14 @@ void TIndexFetcherLogic::DoOnDataReceived(TReadActionsCollection& nextRead, NBlo
 }
 
 TConclusionStatus TIndexFetcherLogic::DoOnDataCollected(NReader::NCommon::TFetchingResultContext& context) {
+    if (PackedReadState) {
+        if (PackedReadState->HasFailed()) {
+            return TConclusionStatus::Fail("Packed Bloom group read failed");
+        }
+        TChunkOriginalData originalData(PackedReadState->GetFilter(PackedMember->Slot));
+        Fetching.emplace_back(TIndexChunkFetching(
+            PackedStorageId, IndexAddressesVector, originalData, IndexMeta->BuildHeader(originalData).DetachResult(), PackedRecordsCount));
+    }
     if (Fetching.empty()) {
         return TConclusionStatus::Success();
     }

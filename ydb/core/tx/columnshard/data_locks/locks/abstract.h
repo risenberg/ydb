@@ -24,26 +24,29 @@ enum class ELockCategory: ui32 {
     Cleanup,
     Sharing,   // used only for TReshardColumnTable which is not supported yet
     Any,
+    TieringReservation,
     MAX
 };
 
 static const inline std::array<std::set<ELockCategory>, (ui32)ELockCategory::MAX> LockCategoriesInteraction = {
-    //Compaction
+    // Compaction
     std::set<ELockCategory>({ ELockCategory::Compaction, ELockCategory::Actualization, ELockCategory::Tables, ELockCategory::Any }),
-    //Actualization
+    // Actualization
     std::set<ELockCategory>({ ELockCategory::Compaction, ELockCategory::Actualization, ELockCategory::Tables, ELockCategory::Any }),
-    //Tables
+    // Tables
     std::set<ELockCategory>(
         { ELockCategory::Compaction, ELockCategory::Actualization, ELockCategory::Tables, ELockCategory::Sharing, ELockCategory::Any }),
-    //Scan
+    // Scan
     std::set<ELockCategory>({ ELockCategory::Cleanup, ELockCategory::Any }),
-    //Cleanup
+    // Cleanup
     std::set<ELockCategory>({ ELockCategory::Scan, ELockCategory::Cleanup, ELockCategory::Sharing, ELockCategory::Any }),
-    //Sharing
+    // Sharing
     std::set<ELockCategory>({ ELockCategory::Tables, ELockCategory::Cleanup, ELockCategory::Sharing, ELockCategory::Any }),
-    //Any
+    // Any
     std::set<ELockCategory>({ ELockCategory::Compaction, ELockCategory::Actualization, ELockCategory::Tables, ELockCategory::Scan,
         ELockCategory::Cleanup, ELockCategory::Sharing, ELockCategory::Any }),
+    // TieringReservation
+    std::set<ELockCategory>({ ELockCategory::Compaction }),
 };
 
 class ILock {

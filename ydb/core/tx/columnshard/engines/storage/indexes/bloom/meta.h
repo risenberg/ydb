@@ -18,6 +18,7 @@ private:
     using TBase = TSkipBitmapIndex;
     std::shared_ptr<arrow::Schema> ResultSchema;
     TRequestSettings Request;
+    ui32 PackedGroupPortionsCount = 0;
     static inline auto Registrator = TFactory::TRegistrator<TBloomIndexMeta>(GetClassNameStatic());
 
     TConclusionStatus ValidateRequest() const {
@@ -48,15 +49,20 @@ public:
 
     TBloomIndexMeta(const ui32 indexId, const TString& indexName, const TString& storageId, const bool inheritPortionStorage,
         const ui32 columnId, const TRequestSettings& request, const TReadDataExtractorContainer& dataExtractor,
-        const std::shared_ptr<IBitsStorageConstructor>& bitsStorageConstructor)
+        const std::shared_ptr<IBitsStorageConstructor>& bitsStorageConstructor, const ui32 packedGroupPortionsCount)
         : TBase(indexId, indexName, columnId, storageId, inheritPortionStorage, dataExtractor, bitsStorageConstructor)
         , Request(request)
+        , PackedGroupPortionsCount(packedGroupPortionsCount)
     {
         YDB_LOG_VERIFY(Initialize());
     }
 
     virtual TString GetClassName() const override {
         return GetClassNameStatic();
+    }
+
+    ui32 GetPackedGroupPortionsCount() const override {
+        return PackedGroupPortionsCount;
     }
 };
 

@@ -53,6 +53,15 @@ public:
     using TBase::TBase;
 };
 
+class TPackedBloomGroupsInitializer: public ITxShardInitReader {
+private:
+    virtual bool DoExecute(NTabletFlatExecutor::TTransactionContext& txc, const TActorContext& /*ctx*/) override;
+    virtual bool DoPrecharge(NTabletFlatExecutor::TTransactionContext& txc, const TActorContext& /*ctx*/) override;
+
+public:
+    using ITxShardInitReader::ITxShardInitReader;
+};
+
 class TDBLocksInitializer: public ITxShardInitReader {
 private:
     using TBase = ITxShardInitReader;

@@ -42,10 +42,17 @@ public:
 
 class TTieringProcessContext {
 public:
+    struct TGroupPortion {
+        TPortionInfo::TConstPtr Portion;
+        TPortionEvictionFeatures Features;
+        TDuration Lateness;
+    };
+
     enum class EAddPortionResult {
         SUCCESS = 0,
         TASK_LIMIT_EXCEEDED,
         PORTION_LOCKED,
+        GROUP_TOO_LARGE,
     };
 
 private:
@@ -89,13 +96,15 @@ public:
 
     EAddPortionResult AddPortion(
         const std::shared_ptr<const TPortionInfo>& info, TPortionEvictionFeatures&& features, const std::optional<TDuration> dWait);
+    EAddPortionResult AddGroup(std::vector<TGroupPortion>&& portions, std::vector<std::unique_ptr<NDataLocks::TLockLease>>&& reservations,
+        std::vector<ui32>&& indexIds, const ui32 portionsCount, const TString& storageId);
 
     bool IsRWAddressAvailable(const TRWAddress& address) const {
         auto it = Tasks.find(address);
         if (it == Tasks.end()) {
-            return Controller->IsNewTaskAvailable(address, 0);
+            return Controller->IsNewTaskAvailable(address, 0, false);
         } else {
-            return Controller->IsNewTaskAvailable(address, it->second.size());
+            return Controller->IsNewTaskAvailable(address, it->second.size(), false);
         }
     }
 

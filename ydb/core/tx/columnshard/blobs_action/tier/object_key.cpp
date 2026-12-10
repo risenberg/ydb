@@ -32,7 +32,7 @@ ui32 TObjectKey::GetChannelForWriting() const {
 }
 
 TString TObjectKey::Make(const TLogoBlobID& blobId) const {
-    if (blobId.Channel() != TreeLayoutChannel) {
+    if (blobId.Channel() != TreeLayoutChannel && blobId.Channel() != IndexGroupLayoutChannel) {
         return blobId.ToString();
     }
 
@@ -41,6 +41,9 @@ TString TObjectKey::Make(const TLogoBlobID& blobId) const {
     TStringBuilder key;
     if (StorageId.GetObjectKeyPrefix() && !StorageId.GetObjectKeyPrefix()->empty()) {
         key << *StorageId.GetObjectKeyPrefix() << '/';
+    }
+    if (blobId.Channel() == IndexGroupLayoutChannel) {
+        key << "index_groups/";
     }
 
     return key << blobId.TabletID() << '/' << blobId.Generation() << '/' << digits[hash % 36] << '/' << digits[hash / 36 % 36] << '/'

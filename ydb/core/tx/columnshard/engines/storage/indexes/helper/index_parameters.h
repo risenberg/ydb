@@ -15,6 +15,7 @@ inline constexpr const char* ColumnName = "column_name";
 
 // Bloom filter
 inline constexpr const char* FalsePositiveProbability = "false_positive_probability";
+inline constexpr const char* PackedGroupPortionsCount = "packed_group_portions_count";
 inline constexpr const char* CaseSensitive = "case_sensitive";
 
 // Bloom ngram filter

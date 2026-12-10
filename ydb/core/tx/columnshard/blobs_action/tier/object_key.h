@@ -19,6 +19,8 @@ public:
 
     static constexpr ui32 FlatLayoutChannel = TLogoBlobID::MaxChannel;
     static constexpr ui32 TreeLayoutChannel = TLogoBlobID::MaxChannel - 1;
+    // The channel selects a separate key prefix for index groups.
+    static constexpr ui32 IndexGroupLayoutChannel = TLogoBlobID::MaxChannel - 2;
 
     ui32 GetChannelForWriting() const;
 

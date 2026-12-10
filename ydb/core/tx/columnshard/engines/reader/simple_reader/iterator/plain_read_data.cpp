@@ -13,6 +13,7 @@ TPlainReadData::TPlainReadData(const std::shared_ptr<TReadContext>& context)
 {
     auto constructor = SpecialReadContext->GetReadMetadata()->ExtractSelectInfo();
     constructor->FillReadStats(GetReadMetadata()->ReadStats);
+    SpecialReadContext->GetGetObjectHedgeControl()->SetPortionsCount(GetReadMetadata()->ReadStats->IndexPortions);
     SpecialReadContext->RegisterActors(*constructor);
     Scanner = std::make_shared<TScanHead>(std::move(constructor), SpecialReadContext);
     auto& stats = GetReadMetadata()->ReadStats;

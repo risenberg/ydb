@@ -80,7 +80,7 @@ TSchemaBundle MakeSchemaWithBloom() {
     *proto.AddIndexes() = NIndexes::TIndexMetaContainer(
         std::make_shared<NIndexes::TBloomIndexMeta>(BloomIndexId, "bloom_pk", IStoragesManager::LocalMetadataStorageId, false, PkColumnId,
             bloomRequest, NIndexes::TReadDataExtractorContainer(std::make_shared<NIndexes::TDefaultDataExtractor>()),
-            NIndexes::IBitsStorageConstructor::GetDefault()))
+            NIndexes::IBitsStorageConstructor::GetDefault(), 0))
                               .SerializeToProto();
 
     auto cache = std::make_shared<TSchemaObjectsCache>();

@@ -18,6 +18,13 @@ TUnifiedBlobId IBlobsWritingAction::AddDataForWrite(const TString& data, const s
     return externalBlobId.value_or(blobId);
 }
 
+TUnifiedBlobId IBlobsWritingAction::AddIndexGroupDataForWrite(const TString& data) {
+    Y_ABORT_UNLESS(!WritingStarted);
+    auto blobId = AllocateNextIndexGroupBlobId(data);
+    AddDataForWrite(blobId, data);
+    return blobId;
+}
+
 void IBlobsWritingAction::AddDataForWrite(const TUnifiedBlobId& blobId, const TString& data) {
     YDB_LOG_VERIFY(blobId.IsValid(),
         {"blobId", blobId.ToStringNew()});

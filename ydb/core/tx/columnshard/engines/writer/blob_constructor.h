@@ -27,10 +27,12 @@ private:
 
     TBlobWriteInfo(
         const TString& data, const std::shared_ptr<IBlobsWritingAction>& writeOperator, const std::optional<TUnifiedBlobId>& customBlobId);
+    TBlobWriteInfo(const TString& data, const std::shared_ptr<IBlobsWritingAction>& writeOperator, TUnifiedBlobId blobId);
 
 public:
     static TBlobWriteInfo BuildWriteTask(
         const TString& data, const std::shared_ptr<IBlobsWritingAction>& writeOperator, const std::optional<TUnifiedBlobId>& customBlobId = {});
+    static TBlobWriteInfo BuildIndexGroupWriteTask(const TString& data, const std::shared_ptr<IBlobsWritingAction>& writeOperator);
 };
 
 }   // namespace NOlap

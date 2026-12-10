@@ -6,6 +6,7 @@
 #include <ydb/core/tx/columnshard/engines/reader/abstract/read_metadata.h>
 #include <ydb/core/tx/columnshard/engines/reader/common/scan_memory_limiter.h>
 #include <ydb/core/tx/columnshard/engines/reader/common/stats.h>
+#include <ydb/core/tx/columnshard/engines/storage/indexes/bloom/group_registry.h>
 
 #include <ydb/library/formats/arrow/replace_key.h>
 
@@ -85,6 +86,7 @@ class TReadMetadata: public TReadMetadataBase {
     using TBase = TReadMetadataBase;
 
 private:
+    std::shared_ptr<NIndexes::TPackedBloomGroups> PackedBloomGroups;
     std::shared_ptr<NColumnShard::TLockSharingInfo> LockSharingInfo;
     std::shared_ptr<NOlap::NDataLocks::TManager::TGuard> DataLockGuard;
 
@@ -126,6 +128,14 @@ private:
     bool DuplicateFilteringNeeded = false;
 
 public:
+    std::optional<NIndexes::TPackedBloomGroups::TMember> FindPackedBloomGroup(
+        const TInternalPathId pathId, const ui32 indexId, const ui64 portionId) const {
+        if (!PackedBloomGroups) {
+            return std::nullopt;
+        }
+        return PackedBloomGroups->Find(pathId, indexId, portionId);
+    }
+
     using TConstPtr = std::shared_ptr<const TReadMetadata>;
 
     std::unique_ptr<ISourcesConstructor> ExtractSelectInfo() const {

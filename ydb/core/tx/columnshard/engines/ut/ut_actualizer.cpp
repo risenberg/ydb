@@ -88,10 +88,10 @@ public:
     }
 
     // A portion on the default storage whose eviction column (the pk) holds T - dataAge.
-    std::shared_ptr<TPortionInfo> MakePortion(const TDuration dataAge) const {
+    std::shared_ptr<TPortionInfo> MakePortion(const ui64 portionId, const TDuration dataAge) const {
         const TInstant maxPk = TestStart - dataAge;
         auto result =
-            NTest::MakeTestCompactedPortion(TestPathId, TestPortionId, maxPk.Seconds(), maxPk.Seconds(), 10, TSnapshot(1, 1), std::nullopt);
+            NTest::MakeTestCompactedPortion(TestPathId, portionId, maxPk.Seconds(), maxPk.Seconds(), 10, TSnapshot(1, 1), std::nullopt);
         result->AddRuntimeFeature(TPortionInfo::ERuntimeFeature::Optimized);
         return result;
     }
@@ -105,7 +105,7 @@ public:
     // Queues a portion at T - insertedAgo, with its pk holding T - insertedAgo - ageOnInsert. The queue key is
     // decided at that instant and is never recomputed afterwards.
     void QueuePortion(const TDuration insertedAgo, const TDuration ageOnInsert) {
-        Portions.emplace(TestPortionId, MakePortion(insertedAgo + ageOnInsert));
+        Portions.emplace(TestPortionId, MakePortion(TestPortionId, insertedAgo + ageOnInsert));
         Actualizer->Refresh(MakeTestTiering(), TAddExternalContext(TestStart - insertedAgo, Portions));
     }
 
@@ -182,8 +182,8 @@ Y_UNIT_TEST_SUITE(TTieringProcessContextTests) {
     Y_UNIT_TEST(FirstTaskIsBuiltForFreeAddress) {
         TTestEnv env;
         auto context = env.MakeProcessContext();
-        UNIT_ASSERT_EQUAL(context.AddPortion(env.MakePortion(TDuration::Zero()), env.MakeEvictionFeatures(Tier2), TDuration::Zero()),
-            TTieringProcessContext::EAddPortionResult::SUCCESS);
+        UNIT_ASSERT_EQUAL(context.AddPortion(env.MakePortion(TestPortionId, TDuration::Zero()), env.MakeEvictionFeatures(Tier2),
+                              TDuration::Zero()), TTieringProcessContext::EAddPortionResult::SUCCESS);
         UNIT_ASSERT_VALUES_EQUAL(context.GetTasks().size(), 1);
         UNIT_ASSERT_VALUES_EQUAL(context.GetTasks().begin()->first, env.MakeAddress(Tier2));
     }
@@ -192,7 +192,7 @@ Y_UNIT_TEST_SUITE(TTieringProcessContextTests) {
         TTestEnv env;
         const auto skipped = env.GetCounters().GetDeriviative("Actualization/Skip/RWProgress/Count");
         const auto before = skipped->Val();
-        auto portion = env.MakePortion(TDuration::Zero());
+        auto portion = env.MakePortion(TestPortionId, TDuration::Zero());
         auto guard = env.GetDataLocksManager()->RegisterLock(std::make_shared<NDataLocks::TListPortionsLock>(
             "test_compaction", std::vector<std::shared_ptr<TPortionInfo>>{ portion }, NDataLocks::ELockCategory::Compaction));
 
@@ -219,12 +219,34 @@ Y_UNIT_TEST_SUITE(TTieringProcessContextTests) {
     Y_UNIT_TEST(FirstTaskIsNotBuiltForAddressAtLimit) {
         TTestEnv env;
         // tier2 already holds the single task its address is allowed to have in progress
-        env.GetController()->StartActualization(env.MakeAddress(Tier2));
+        env.GetController()->StartActualization(env.MakeAddress(Tier2), false);
 
         auto context = env.MakeProcessContext();
-        UNIT_ASSERT_EQUAL(context.AddPortion(env.MakePortion(TDuration::Zero()), env.MakeEvictionFeatures(Tier2), TDuration::Zero()),
-            TTieringProcessContext::EAddPortionResult::TASK_LIMIT_EXCEEDED);
+        UNIT_ASSERT_EQUAL(context.AddPortion(env.MakePortion(TestPortionId, TDuration::Zero()), env.MakeEvictionFeatures(Tier2),
+                              TDuration::Zero()), TTieringProcessContext::EAddPortionResult::TASK_LIMIT_EXCEEDED);
         UNIT_ASSERT(context.GetTasks().empty());
+    }
+
+    Y_UNIT_TEST(PackedBloomGroupsUseFourConcurrentTasks) {
+        constexpr ui32 GroupSize = 2;
+        constexpr ui32 ConcurrentGroups = 4;
+        TTestEnv env;
+        auto context = env.MakeProcessContext();
+        for (ui32 group = 0; group < ConcurrentGroups + 1; ++group) {
+            std::vector<TTieringProcessContext::TGroupPortion> members;
+            std::vector<std::unique_ptr<NDataLocks::TLockLease>> reservations(GroupSize);
+            for (ui32 slot = 0; slot < GroupSize; ++slot) {
+                members.emplace_back(TTieringProcessContext::TGroupPortion{
+                    env.MakePortion(group * GroupSize + slot + 1, TDuration::Zero()), env.MakeEvictionFeatures(Tier2), TDuration::Zero() });
+            }
+            const auto result = context.AddGroup(std::move(members), std::move(reservations), { 1 }, GroupSize, Tier2);
+            UNIT_ASSERT_EQUAL(result, group < ConcurrentGroups ? TTieringProcessContext::EAddPortionResult::SUCCESS
+                                                               : TTieringProcessContext::EAddPortionResult::TASK_LIMIT_EXCEEDED);
+        }
+        UNIT_ASSERT_VALUES_EQUAL(context.GetTasks().begin()->second.size(), ConcurrentGroups);
+        UNIT_ASSERT_EQUAL(
+            context.AddPortion(env.MakePortion((ConcurrentGroups + 1) * GroupSize + 1, TDuration::Zero()), env.MakeEvictionFeatures(Tier2),
+                TDuration::Zero()), TTieringProcessContext::EAddPortionResult::TASK_LIMIT_EXCEEDED);
     }
 }
 
@@ -389,7 +411,7 @@ Y_UNIT_TEST_SUITE(TTieringActualizerTests) {
         // An eviction to tier2 started by an earlier round, before T. An address counts as busy from
         // StartActualization (TTTLColumnEngineChanges::DoStart) until FinishActualization (DoOnFinish), which runs
         // only when that task completes; nothing completes it here, so at T tier2 still holds its one allowed task.
-        env.GetController()->StartActualization(env.MakeAddress(Tier2));
+        env.GetController()->StartActualization(env.MakeAddress(Tier2), false);
 
         // at T the queue key (tier1) is free, so the portion reaches the task building, but its task would belong to
         // the busy tier2 address and must not be built

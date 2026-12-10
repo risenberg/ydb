@@ -57,7 +57,8 @@ struct Schema: NIceDb::Schema {
         ColumnsV1TableId,
         ColumnsV2TableId,
         PortionsByLastKeyTableId,
-        EssentialStatsTableId
+        EssentialStatsTableId,
+        IndexGroupsTableId
     };
 
     enum class ETierTables: ui32 {
@@ -565,6 +566,21 @@ struct Schema: NIceDb::Schema {
         using TColumns = TableColumns<PathId, PortionId, IndexId, ChunkIdx, Blob, Offset, Size, RecordsCount, RawBytes, BlobData, BlobIdx>;
     };
 
+    struct IndexGroups: NIceDb::Schema::Table<IndexGroupsTableId> {
+        struct PathId: Column<1, NScheme::NTypeIds::Uint64> {};
+
+        struct IndexId: Column<2, NScheme::NTypeIds::Uint32> {};
+
+        struct PortionId: Column<3, NScheme::NTypeIds::Uint64> {};
+
+        struct BlobId: Column<4, NScheme::NTypeIds::String> {};
+
+        struct Slot: Column<5, NScheme::NTypeIds::Uint32> {};
+
+        using TKey = TableKey<PathId, IndexId, PortionId>;
+        using TColumns = TableColumns<PathId, IndexId, PortionId, BlobId, Slot>;
+    };
+
     struct SharedBlobIds: NIceDb::Schema::Table<SharedBlobIdsTableId> {
         struct StorageId: Column<1, NScheme::NTypeIds::String> {};
 
@@ -803,7 +819,7 @@ struct Schema: NIceDb::Schema {
         IndexCounters, SmallBlobs, OneToOneEvictedBlobs, Operations, TierBlobsDraft, TierBlobsToDelete, TierBlobsToDeleteWT, IndexIndexes,
         SharedBlobIds, BorrowedBlobIds, SourceSessions, DestinationSessions, OperationTxIds, IndexPortions, BackgroundSessions, ShardingInfo,
         Normalizers, NormalizerEvents, InFlightSnapshots, TxDependencies, TxStates, TxEvents, IndexColumnsV1, IndexColumnsV2, TableInfoV1,
-        CutHistoryRequests, EssentialStats>;
+        CutHistoryRequests, EssentialStats, IndexGroups>;
 
     //
 

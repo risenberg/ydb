@@ -3,7 +3,9 @@
 
 #include <ydb/core/tx/columnshard/blobs_reader/task.h>
 #include <ydb/core/tx/columnshard/engines/scheme/indexes/abstract/meta.h>
+#include <ydb/core/tx/columnshard/engines/storage/indexes/bloom/group_registry.h>
 #include <ydb/core/tx/columnshard/engines/storage/indexes/portions/meta.h>
+#include <ydb/core/wrappers/events/get_object_hedge.h>
 
 namespace NKikimr::NOlap::NIndexes {
 
@@ -214,16 +216,37 @@ private:
     std::vector<TIndexChunkFetching> Fetching;
     std::vector<TString> FetchingStorageIds;
     std::vector<TIndexDataAddress> IndexAddressesVector;
+    const std::optional<TPackedBloomGroups::TMember> PackedMember;
+    std::shared_ptr<NReader::NCommon::TPackedBloomReadState> PackedReadState;
+    std::shared_ptr<NWrappers::NExternalStorage::TGetObjectHedgeControl> GetObjectHedgeControl;
+    std::optional<TBlobRange> PackedRange;
+    TString PackedStorageId;
+    ui32 PackedRecordsCount = 0;
+    bool PackedReadStarted = false;
 
     virtual void DoStart(TReadActionsCollection& nextRead, NReader::NCommon::TFetchingResultContext& context) override;
     virtual void DoOnDataReceived(TReadActionsCollection& nextRead, NBlobOperations::NRead::TCompositeReadBlobs& blobs) override;
     virtual TConclusionStatus DoOnDataCollected(NReader::NCommon::TFetchingResultContext& context) override;
 
 public:
+    virtual std::shared_ptr<NReader::NCommon::TPackedBloomReadState> GetPendingPackedBloomRead() const override {
+        if (PackedReadState && !PackedReadState->IsFinished()) {
+            return PackedReadState;
+        }
+        return nullptr;
+    }
+
+    virtual void OnReadError() override {
+        if (PackedReadStarted) {
+            PackedReadState->Fail();
+        }
+    }
+
     TIndexFetcherLogic(const THashSet<NRequest::TOriginalDataAddress>& dataAddress, const std::shared_ptr<IIndexMeta>& indexMeta,
-        const std::shared_ptr<IStoragesManager>& storagesManager)
+        const std::shared_ptr<IStoragesManager>& storagesManager, const std::optional<TPackedBloomGroups::TMember>& packedMember)
         : TBase(indexMeta->GetIndexId(), storagesManager)
         , IndexMeta(indexMeta)
+        , PackedMember(packedMember)
     {
         for (auto&& i : dataAddress) {
             const TIndexDataAddress indexAddr(IndexMeta->GetIndexId(), IndexMeta->CalcCategory(i.GetSubColumnName()));
